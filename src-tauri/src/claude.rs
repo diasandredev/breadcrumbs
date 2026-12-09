@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -43,7 +43,8 @@ fn load_history_prompts(claude_base: &Path) -> HashMap<String, String> {
                     let clean = display.trim();
                     if !clean.is_empty() && !clean.starts_with('/') {
                         // Keep the earliest non-command prompt as session title if not already present
-                        map.entry(sid.to_string()).or_insert_with(|| clean.to_string());
+                        map.entry(sid.to_string())
+                            .or_insert_with(|| clean.to_string());
                     }
                 }
             }
@@ -103,9 +104,17 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
             if f_path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
                 continue;
             }
+            if let Some(fname) = f_path.file_name().and_then(|s| s.to_str()) {
+                if fname.starts_with("agent-") {
+                    continue;
+                }
+            }
 
-            // Check file modification time to skip ancient files quickly
+            // Skip 0-byte empty session files and ancient unmodified files
             if let Ok(meta) = f_path.metadata() {
+                if meta.len() == 0 {
+                    continue;
+                }
                 if let Ok(modified) = meta.modified() {
                     let mod_ms = modified
                         .duration_since(UNIX_EPOCH)
@@ -117,20 +126,33 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
                 }
             }
 
-            if let Some((sess_id, cwd, title, model, tin, tout, treasons, msgs, t0, t1)) =
-                parse_session_file(&f_path, &prompts)
+            if let Some((
+                sess_id,
+                cwd,
+                title,
+                model,
+                tin,
+                tout,
+                treasons,
+                files_changed,
+                msgs,
+                t0,
+                t1,
+            )) = parse_session_file(&f_path, &prompts)
             {
                 if t1 > max_seen_ms {
                     max_seen_ms = t1;
                 }
 
                 let now = now_ms();
-                let proj_name = Path::new(&cwd)
+                let resolved_root = db::resolve_git_root(Path::new(&cwd));
+                let resolved_cwd = resolved_root.to_string_lossy().into_owned();
+                let proj_name = resolved_root
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("project");
 
-                let project_id = match db::upsert_project(diary, &cwd, proj_name, now) {
+                let project_id = match db::upsert_project(diary, &resolved_cwd, proj_name, now) {
                     Ok(id) => id,
                     Err(_) => continue,
                 };
@@ -149,13 +171,14 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
                         tokens_input, tokens_output, tokens_reasoning, cost,
                         additions, deletions, files_changed, message_count,
                         started_at_ms, ended_at_ms, synced_at_ms
-                    ) VALUES(?1, ?2, ?3, 'claude-code', 'anthropic', ?4, ?5, ?6, ?7, 0, 0, 0, 0, ?8, ?9, ?10, ?11)
+                    ) VALUES(?1, ?2, ?3, 'claude-code', 'anthropic', ?4, ?5, ?6, ?7, 0, 0, 0, ?8, ?9, ?10, ?11, ?12)
                     ON CONFLICT(id) DO UPDATE SET
                         title = excluded.title,
                         model_id = excluded.model_id,
                         tokens_input = excluded.tokens_input,
                         tokens_output = excluded.tokens_output,
                         tokens_reasoning = excluded.tokens_reasoning,
+                        files_changed = excluded.files_changed,
                         message_count = excluded.message_count,
                         started_at_ms = excluded.started_at_ms,
                         ended_at_ms = excluded.ended_at_ms,
@@ -168,6 +191,7 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
                         tin,
                         tout,
                         treasons,
+                        files_changed,
                         msgs,
                         t0,
                         t1,
@@ -205,6 +229,7 @@ fn parse_session_file(
     i64,
     i64,
     i64,
+    i64,
 )> {
     let file = File::open(path).ok()?;
     let reader = BufReader::new(file);
@@ -222,7 +247,9 @@ fn parse_session_file(
     let mut tokens_out: i64 = 0;
     let mut tokens_reasoning: i64 = 0;
     let mut message_count: i64 = 0;
+    let mut user_messages: i64 = 0;
     let mut first_user_prompt = String::new();
+    let mut touched_files: HashSet<String> = HashSet::new();
 
     let mut t_min: Option<i64> = None;
     let mut t_max: Option<i64> = None;
@@ -234,6 +261,13 @@ fn parse_session_file(
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+
+        if v.get("isSidechain")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
 
         if cwd.is_empty() {
             if let Some(c) = v.get("cwd").and_then(|s| s.as_str()) {
@@ -256,12 +290,12 @@ fn parse_session_file(
 
         let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
         if typ == "user" {
+            user_messages += 1;
             message_count += 1;
             if first_user_prompt.is_empty() {
-                if let Some(msg) = v.get("message").and_then(|s| s.as_str()) {
-                    let clean = msg.trim();
-                    if !clean.is_empty() && !clean.starts_with('/') {
-                        first_user_prompt = clean.chars().take(80).collect();
+                if let Some(msg) = v.get("message") {
+                    if let Some(extracted) = extract_claude_user_text(msg) {
+                        first_user_prompt = extracted;
                     }
                 }
             }
@@ -277,19 +311,50 @@ fn parse_session_file(
                     tokens_reasoning += u
                         .get("cache_creation_input_tokens")
                         .and_then(|n| n.as_i64())
-                        .unwrap_or(0);
+                        .unwrap_or(0)
+                        + u.get("cache_read_input_tokens")
+                            .and_then(|n| n.as_i64())
+                            .unwrap_or(0);
+                }
+                if let Some(arr) = msg.get("content").and_then(|c| c.as_array()) {
+                    for block in arr {
+                        if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
+                            let tool_name =
+                                block.get("name").and_then(|s| s.as_str()).unwrap_or("");
+                            if matches!(tool_name, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+                            {
+                                if let Some(fp) = block
+                                    .get("input")
+                                    .and_then(|i| {
+                                        i.get("file_path").or_else(|| i.get("notebook_path"))
+                                    })
+                                    .and_then(|s| s.as_str())
+                                {
+                                    touched_files.insert(fp.to_string());
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    let t0 = t_min.unwrap_or_else(now_ms);
+    // Never stamp now_ms() on empty/corrupt files; skip sessions with zero meaningful interaction
+    let t0 = t_min?;
     let t1 = t_max.unwrap_or(t0);
+    if user_messages == 0 || (tokens_in == 0 && tokens_out == 0 && first_user_prompt.is_empty()) {
+        return None;
+    }
 
-    // If cwd wasn't found in events, infer from parent dir name if possible
+    // If cwd wasn't found in events, infer from parent dir name (handles Windows "C--Users-..." and Unix "-Users-..." slugs)
     if cwd.is_empty() {
-        if let Some(parent) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()) {
-            cwd = parent.replace("--", "/").replace('-', "/");
+        if let Some(parent) = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+        {
+            cwd = infer_cwd_from_slug(parent);
         }
     }
 
@@ -307,14 +372,13 @@ fn parse_session_file(
         .get(&detected_session_id)
         .cloned()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            if !first_user_prompt.is_empty() {
-                Some(first_user_prompt)
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| format!("Claude session {}", &detected_session_id.chars().take(8).collect::<String>()));
+        .or((!first_user_prompt.is_empty()).then_some(first_user_prompt))
+        .unwrap_or_else(|| {
+            format!(
+                "Claude session {}",
+                detected_session_id.chars().take(8).collect::<String>()
+            )
+        });
 
     Some((
         detected_session_id,
@@ -324,8 +388,96 @@ fn parse_session_file(
         tokens_in,
         tokens_out,
         tokens_reasoning,
+        touched_files.len() as i64,
         message_count,
         t0,
         t1,
     ))
+}
+
+fn extract_claude_user_text(msg: &Value) -> Option<String> {
+    let raw = if let Some(s) = msg.as_str() {
+        s.to_string()
+    } else if let Some(content) = msg.get("content") {
+        if let Some(s) = content.as_str() {
+            s.to_string()
+        } else if let Some(arr) = content.as_array() {
+            arr.iter()
+                .filter(|b| b.get("type").and_then(|t| t.as_str()).unwrap_or("text") == "text")
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    let line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('/') && !l.starts_with('<'))?;
+    let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(88).collect();
+    if collapsed.chars().count() > 88 {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
+}
+
+fn resolve_slug_segments(root: PathBuf, parts: &[&str]) -> PathBuf {
+    let mut cur = root;
+    let mut i = 0;
+    while i < parts.len() {
+        if parts[i].is_empty() {
+            i += 1;
+            continue;
+        }
+        let mut matched = None;
+        if cur.is_dir() {
+            for end in ((i + 1)..=parts.len()).rev() {
+                let candidate_name = parts[i..end].join("-");
+                let candidate = cur.join(&candidate_name);
+                if candidate.exists() {
+                    matched = Some((candidate, end));
+                    break;
+                }
+            }
+        }
+        if let Some((next_path, next_i)) = matched {
+            cur = next_path;
+            i = next_i;
+        } else {
+            cur = cur.join(parts[i]);
+            i += 1;
+        }
+    }
+    cur
+}
+
+fn infer_cwd_from_slug(slug: &str) -> String {
+    let bytes = slug.as_bytes();
+    // Windows Claude slug: e.g. "C--Users-andre-Documents-Projects-next-stop"
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &slug[1..3] == "--" {
+        let drive = (bytes[0] as char).to_ascii_uppercase();
+        let root = PathBuf::from(format!("{drive}:\\"));
+        let parts: Vec<&str> = slug[3..].split('-').collect();
+        return resolve_slug_segments(root, &parts)
+            .to_string_lossy()
+            .into_owned();
+    }
+    // Unix Claude slug: e.g. "-Users-andre-Git-breadcrumbs"
+    if let Some(stripped) = slug.strip_prefix('-') {
+        let root = PathBuf::from("/");
+        let parts: Vec<&str> = stripped.split('-').collect();
+        return resolve_slug_segments(root, &parts)
+            .to_string_lossy()
+            .into_owned();
+    }
+    slug.replace("--", "/").replace('-', "/")
 }

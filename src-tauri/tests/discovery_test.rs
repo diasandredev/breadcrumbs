@@ -1,46 +1,79 @@
 use breadcrumbs_lib::{db, git};
 
 #[test]
-fn discovers_real_repos_and_syncs_commits() {
-    let dir = std::env::temp_dir().join("breadcrumbs-test-discovery");
-    let _ = std::fs::remove_dir_all(&dir);
-    let conn = db::open_diary(&dir).unwrap();
+fn discovers_repos_and_syncs_commits_from_configured_root() {
+    let base =
+        std::env::temp_dir().join(format!("breadcrumbs-test-discovery-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
 
-    let n = git::discover_repos(&conn).unwrap();
-    println!("new repos discovered: {n}");
+    let repo = base.join("sample-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    run(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("README.md"), "fixture").unwrap();
+    run(&repo, &["add", "."]);
+    run(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@test",
+            "commit",
+            "-q",
+            "-m",
+            "initial fixture commit",
+        ],
+    );
+
+    let conn = db::open_diary(&base.join("diary")).unwrap();
+    let roots = git::save_workspace_roots(&conn, vec![base.to_string_lossy().to_string()]);
+    assert_eq!(roots.len(), 1);
+
+    let discovered = git::discover_repos(&conn).unwrap();
+    assert_eq!(discovered, 1, "must register the fixture repository");
 
     let names: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT name FROM projects ORDER BY name").unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name FROM projects ORDER BY name")
+            .unwrap();
         stmt.query_map([], |r| r.get(0))
             .unwrap()
             .filter_map(|r| r.ok())
             .collect()
     };
-    println!("projects: {names:?}");
-    assert!(names.contains(&"breadcrumbs".to_string()));
+    assert_eq!(names, vec!["sample-repo"]);
 
-    // idempotent
-    assert_eq!(git::discover_repos(&conn).unwrap(), 0);
+    let discovered_again = git::discover_repos(&conn).unwrap();
+    assert_eq!(discovered_again, 0, "discovery must be idempotent");
 
-    let total = git::sync_projects(&conn).unwrap();
-    println!("commits synced: {total}");
+    let synced = git::sync_projects(&conn).unwrap();
+    assert_eq!(synced, 1, "must import the fixture commit");
 
-    let recent: Vec<(String, String)> = {
+    let messages: Vec<String> = {
         let mut stmt = conn
-            .prepare(
-                "SELECT p.name, c.message FROM commits c
-                 JOIN projects p ON p.id = c.project_id
-                 WHERE c.committed_at_ms >= (strftime('%s','now','-7 days')*1000)
-                 ORDER BY c.committed_at_ms DESC",
-            )
+            .prepare("SELECT message FROM commits ORDER BY committed_at_ms")
             .unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        stmt.query_map([], |r| r.get(0))
             .unwrap()
             .filter_map(|r| r.ok())
             .collect()
     };
-    println!("commits from last 7 days:");
-    for (p, m) in &recent {
-        println!("  [{p}] {m}");
-    }
+    assert_eq!(messages, vec!["initial fixture commit"]);
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn run(repo: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
