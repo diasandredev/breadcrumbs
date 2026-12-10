@@ -32,7 +32,7 @@ fn ensure_panel(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
     let mut builder =
         WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("index.html".into()))
-            .title("Breadcrumbs — Dev Diary")
+            .title("Breadcrumbs")
             .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
             .min_inner_size(680.0, 520.0)
             .decorations(true)
@@ -172,6 +172,13 @@ fn toggle_panel(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_panel(app);
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -217,7 +224,7 @@ pub fn run() {
             TrayIconBuilder::with_id(TRAY_ID)
                 .icon(tray_icon)
                 .icon_as_template(is_template)
-                .tooltip("Breadcrumbs — Dev Diary")
+                .tooltip("Breadcrumbs")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -288,7 +295,11 @@ pub fn run() {
             commands::get_openbot_summary,
             commands::set_openbot_settings,
             commands::get_workspace_roots,
-            commands::set_workspace_roots
+            commands::set_workspace_roots,
+            commands::get_hidden_projects,
+            commands::set_project_hidden,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled
         ])
         .on_window_event(|window, event| {
             if window.label() == PANEL_LABEL {

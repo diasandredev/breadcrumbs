@@ -22,15 +22,15 @@ export interface PaletteOption {
 export const PALETTE_OPTIONS: PaletteOption[] = [
   {
     id: "espresso",
-    label: "1. Espresso & Graphite",
-    description: "Warm graphite + toasted wheat + mint (Default)",
-    swatches: ["#16191d", "#e0b060", "#34d399"],
+    label: "1. Graphite & Chalk",
+    description: "Neutral graphite + monochrome chalk + mint (Default)",
+    swatches: ["#16191d", "#e2e8f0", "#34d399"],
   },
   {
     id: "nordic",
     label: "2. Nordic Pine & Slate",
-    description: "Cold slate + Nordic teal + soft sand",
-    swatches: ["#121a1d", "#2dd4bf", "#dfc088"],
+    description: "Cold slate + Nordic teal + mint",
+    swatches: ["#121a1d", "#2dd4bf", "#34d399"],
   },
   {
     id: "carbon",
@@ -41,8 +41,8 @@ export const PALETTE_OPTIONS: PaletteOption[] = [
   {
     id: "matcha",
     label: "4. Stone & Matcha",
-    description: "Olive stone + matcha leaf + oat",
-    swatches: ["#161916", "#86efac", "#dec078"],
+    description: "Olive stone + matcha leaf + sage",
+    swatches: ["#161916", "#86efac", "#5eead4"],
   },
   {
     id: "latte",
@@ -53,8 +53,8 @@ export const PALETTE_OPTIONS: PaletteOption[] = [
   {
     id: "auto",
     label: "Auto (System)",
-    description: "Switches between Espresso (Dark) and Latte Paper (Light)",
-    swatches: ["#16191d", "#e0b060", "#f3efe6"],
+    description: "Switches between Graphite & Chalk (Dark) and Latte Paper (Light)",
+    swatches: ["#16191d", "#e2e8f0", "#f3efe6"],
   },
 ];
 

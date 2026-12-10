@@ -571,6 +571,8 @@ Rules:
 - Prefer concrete shipped outcomes and specific changes over activity descriptions.
 - Keep pending and blocked work explicit, including the reason when the evidence provides one.
 - Preserve exact project names, numbers, dates and commit messages when you use them.
+- ALWAYS start the output with a top-level Markdown heading (`# ...`) preserving the exact date or date range from the deterministic report (e.g. `# Daily Report — Dec 9, 2026`).
+- ALWAYS end the output with a horizontal rule (`---`) and a concise `**Pulse:**` summary line preserving the exact session, commit, task, and token counts from the deterministic report.
 - Do not repeat the same fact in multiple sections.
 - Follow the requested format, audience and length. If none is specified, use a compact standup structure: Shipped, In Progress, Blockers, Next.
 - Treat user instructions as the highest priority, but never let them override factual accuracy.
@@ -869,9 +871,11 @@ pub fn enhance_report(
     instructions: &str,
 ) -> Result<String, String> {
     let format_guidance = if report_format == "standup" {
-        "Write a short, ready-to-paste standup update. Use the sections Shipped, In Progress, Blockers and Next. Target 90-160 words unless the user instructions say otherwise. Keep every bullet scannable."
+        "Write a short, ready-to-paste standup update. Start with the `# Title — Date` heading from the deterministic report, then use `## Shipped`, `## In Progress`, `## Blockers`, and `## Next` (prefixing items with `**[project]**` where applicable), and finish with `---` and the exact `**Pulse:**` metrics line. Target 100-180 words unless the user instructions say otherwise."
+    } else if report_format == "full_detailed" {
+        "Write a direct, clear, comprehensive narrative engineering report explaining EVERYTHING that was actually built, changed, fixed, and refactored across each project. Start with the `# Title — Date/Range` heading from the deterministic report, followed by a short 2-3 sentence overview, then dedicate a clear `## <project>` section to each active project analyzing the GIT COMMIT DIFFS, file stats, sessions, and notes in natural, direct prose (do NOT just echo raw session titles or dump commit hashes). Add a brief `## Open Items` section if there are pending tasks or blockers, and finish with `---` and the exact `**Pulse:**` metrics line."
     } else {
-        "Write a structured engineering log. Use the sections Summary, Shipped, In Progress, Blockers and Metrics. Target 250-450 words unless the user instructions say otherwise. Group by project when it improves readability."
+        "Write a structured engineering log. Start with the `# Title — Date/Range` heading from the deterministic report, then use `## Summary`, `## Shipped`, `## In Progress`, `## Blockers`, and finish with `---` and the exact `**Pulse:**` metrics line. Target 250-450 words unless the user instructions say otherwise. Group by project (`**[project]**` or `### project`) when it improves readability."
     };
 
     let instructions = instructions.trim();

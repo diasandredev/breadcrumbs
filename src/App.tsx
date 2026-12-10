@@ -14,8 +14,8 @@ import "./App.css";
 
 type Tab = "diary" | "tracker" | "projects" | "openbot" | "reports" | "settings";
 type HarnessFilter = "all" | "opencode" | "claude-code" | "pi" | "agy";
-type RangeId = "today" | "yesterday" | "week" | "last7" | "month";
-type ReportFormat = "standup" | "detailed";
+type RangeId = "today" | "yesterday" | "week" | "lastWeek" | "last7" | "month";
+type ReportFormat = "standup" | "detailed" | "full_detailed";
 
 interface Commit {
   hash: string;
@@ -231,11 +231,18 @@ function harnessMeta(agent?: string): {
   }
 }
 
-function effectiveDeliveryStatus(s: Session): "shipped" | "wip" | "blocked" {
+function effectiveDeliveryStatus(
+  s: Session
+): "shipped" | "wip" | "blocked" | "ignored" {
   if (s.status === "shipped") return "shipped";
   if (s.status === "blocked") return "blocked";
+  if (s.status === "ignored") return "ignored";
   if (s.status === "wip") return "wip";
   return s.commits.length > 0 ? "shipped" : "wip";
+}
+
+function sessionTouchedCode(s: Session): boolean {
+  return s.filesChanged > 0 || s.additions + s.deletions > 0;
 }
 
 function ymd(d: Date): string {
@@ -263,6 +270,37 @@ function fmtDay(s: string): string {
     month: "short",
     day: "numeric",
   });
+}
+
+function startOfIsoWeek(s: string): string {
+  const d = parseYmd(s);
+  const diffToMon = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - diffToMon);
+  return ymd(d);
+}
+
+function endOfIsoWeek(monday: string): string {
+  return addDays(monday, 6);
+}
+
+function fmtShortDay(s: string): string {
+  return parseYmd(s).toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function fmtWeekTitle(monday: string, sunday: string, todayYmd: string): string {
+  const thisMon = startOfIsoWeek(todayYmd);
+  const lastMon = addDays(thisMon, -7);
+  const prefix =
+    monday === thisMon
+      ? "This Week"
+      : monday === lastMon
+      ? "Last Week"
+      : "Week";
+  return `${prefix} · ${fmtShortDay(monday)} – ${fmtShortDay(sunday)}`;
 }
 
 function fmtTime(ms: number): string {
@@ -338,13 +376,17 @@ export function App(): JSX.Element {
   );
 
   const [data, setData] = useState<TimelineData | null>(null);
+  const [hiddenProjects, setHiddenProjects] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncToast, setSyncToast] = useState<string>("");
   const [selectedDay, setSelectedDay] = useState<string>(ymd(new Date()));
+  const [diaryScope, setDiaryScope] = useState<"day" | "week">("day");
   const [projectFilter, setProjectFilter] = useState<string>("");
   const [harnessFilter, setHarnessFilter] = useState<HarnessFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [showCommits, setShowCommits] = useState<boolean>(true);
+  const [showCompactChecklist, setShowCompactChecklist] =
+    useState<boolean>(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -365,8 +407,12 @@ export function App(): JSX.Element {
 
   async function load() {
     try {
-      const d = await invoke<TimelineData>("get_timeline", { days: 365 });
+      const [d, hidden] = await Promise.all([
+        invoke<TimelineData>("get_timeline", { days: 365 }),
+        invoke<string[]>("get_hidden_projects").catch(() => [] as string[]),
+      ]);
       setData(d);
+      setHiddenProjects(hidden);
     } catch (e) {
       console.error(e);
       setData({
@@ -375,6 +421,21 @@ export function App(): JSX.Element {
         todos: [],
         projects: [],
       });
+    }
+  }
+
+  async function handleSetProjectHidden(projectName: string, hidden: boolean) {
+    try {
+      const updated = await invoke<string[]>("set_project_hidden", {
+        projectName,
+        hidden,
+      });
+      setHiddenProjects(updated);
+      if (hidden && projectFilter.toLowerCase() === projectName.toLowerCase()) {
+        setProjectFilter("");
+      }
+    } catch (e) {
+      console.error(e);
     }
   }
 
@@ -424,19 +485,29 @@ export function App(): JSX.Element {
   const standaloneCommits = data?.standaloneCommits ?? [];
   const todayYmd = ymd(new Date());
 
+  const hiddenProjectSet = new Set(hiddenProjects.map((p) => p.toLowerCase()));
+  const activeSessions = allSessions.filter(
+    (s) => !hiddenProjectSet.has(s.projectName.toLowerCase())
+  );
+  const activeStandaloneCommits = standaloneCommits.filter(
+    (c) => !c.projectName || !hiddenProjectSet.has(c.projectName.toLowerCase())
+  );
+
   const harnessCounts = {
-    all: allSessions.length,
-    opencode: allSessions.filter((s) => normalizeHarness(s.agent) === "opencode")
-      .length,
-    "claude-code": allSessions.filter(
+    all: activeSessions.length,
+    opencode: activeSessions.filter(
+      (s) => normalizeHarness(s.agent) === "opencode"
+    ).length,
+    "claude-code": activeSessions.filter(
       (s) => normalizeHarness(s.agent) === "claude-code"
     ).length,
-    pi: allSessions.filter((s) => normalizeHarness(s.agent) === "pi").length,
-    agy: allSessions.filter((s) => normalizeHarness(s.agent) === "agy").length,
+    pi: activeSessions.filter((s) => normalizeHarness(s.agent) === "pi").length,
+    agy: activeSessions.filter((s) => normalizeHarness(s.agent) === "agy")
+      .length,
   };
 
   const qLower = searchQuery.trim().toLowerCase();
-  const visibleSessions = allSessions.filter((s) => {
+  const visibleSessions = activeSessions.filter((s) => {
     if (projectFilter && s.projectName !== projectFilter) return false;
     if (harnessFilter !== "all" && normalizeHarness(s.agent) !== harnessFilter) {
       return false;
@@ -450,7 +521,7 @@ export function App(): JSX.Element {
     return true;
   });
 
-  const visibleStandaloneCommits = standaloneCommits.filter((c) => {
+  const visibleStandaloneCommits = activeStandaloneCommits.filter((c) => {
     if (projectFilter && c.projectName !== projectFilter) return false;
     if (harnessFilter !== "all") return false;
     if (qLower) {
@@ -475,9 +546,11 @@ export function App(): JSX.Element {
   const projectNames = Array.from(
     new Set([
       ...allProjects.map((p) => p.name),
-      ...allSessions.map((s) => s.projectName),
+      ...activeSessions.map((s) => s.projectName),
     ])
-  ).sort();
+  )
+    .filter((name) => !hiddenProjectSet.has(name.toLowerCase()))
+    .sort();
 
   const totalTokens = visibleSessions.reduce(
     (acc, s) => acc + s.tokensInput + s.tokensOutput,
@@ -489,24 +562,43 @@ export function App(): JSX.Element {
 
   const pendingTodosCount = allTodos.filter((t) => t.status === "pending").length;
 
-  // Day-level delivery metrics for the Streak Mug & Header KPIs
-  const dayTodos = allTodos.filter(
-    (t) => t.day === selectedDay && t.status !== "skipped"
-  );
-  const dayDoneTodos = dayTodos.filter((t) => t.status === "done").length;
+  const isWeekView = diaryScope === "week";
+  const rangeStart = isWeekView ? startOfIsoWeek(selectedDay) : selectedDay;
+  const rangeEnd = isWeekView ? endOfIsoWeek(rangeStart) : selectedDay;
 
-  const daySessions = visibleSessions.filter(
-    (s) =>
-      s.endedDate === selectedDay ||
-      s.startedDate === selectedDay ||
-      (s.isMultiday && s.startedDate <= selectedDay && s.endedDate >= selectedDay)
+  function selectSingleDay(day: string) {
+    setDiaryScope("day");
+    setSelectedDay(day);
+  }
+
+  function selectWeekContaining(day: string) {
+    setDiaryScope("week");
+    setSelectedDay(startOfIsoWeek(day));
+  }
+
+  function stepDiary(dir: -1 | 1) {
+    if (diaryScope === "week") {
+      setSelectedDay(addDays(rangeStart, dir * 7));
+    } else {
+      setSelectedDay(addDays(selectedDay, dir));
+    }
+  }
+
+  // Scoped delivery metrics for the Streak Mug & Header KPIs
+  const scopedTodos = allTodos.filter(
+    (t) => t.day >= rangeStart && t.day <= rangeEnd && t.status !== "skipped"
   );
-  const dayShippedSessions = daySessions.filter(
+  const scopedDoneTodos = scopedTodos.filter((t) => t.status === "done").length;
+
+  const scopedSessions = visibleSessions.filter(
+    (s) => s.startedDate <= rangeEnd && s.endedDate >= rangeStart
+  );
+  const scopedShippedSessions = scopedSessions.filter(
     (s) => effectiveDeliveryStatus(s) === "shipped"
   ).length;
 
-  const dayDeliveredTotal = dayDoneTodos + dayShippedSessions;
-  const dayTargetTotal = dayTodos.length + daySessions.length;
+  const dayDeliveredTotal = scopedDoneTodos + scopedShippedSessions;
+  const dayTargetTotal = scopedTodos.length + scopedSessions.length;
   const streakFillPct =
     dayTargetTotal > 0
       ? Math.round((dayDeliveredTotal / dayTargetTotal) * 100)
@@ -515,11 +607,20 @@ export function App(): JSX.Element {
       : 0;
 
   const recentCutoff = Date.now() - 14 * 86_400_000;
-  const recentWipSessions = allSessions.filter(
-    (s) =>
-      s.endedAtMs >= recentCutoff && effectiveDeliveryStatus(s) !== "shipped"
+  const linkedSessionIds = new Set(
+    allTodos.map((t) => t.linkedSessionId).filter(Boolean) as string[]
   );
-  const trackerAttentionCount = pendingTodosCount + recentWipSessions.length;
+  const recentWipSessions = activeSessions.filter((s) => {
+    const st = effectiveDeliveryStatus(s);
+    return (
+      s.endedAtMs >= recentCutoff &&
+      st !== "shipped" &&
+      st !== "ignored" &&
+      !linkedSessionIds.has(s.id) &&
+      sessionTouchedCode(s)
+    );
+  });
+  const trackerAttentionCount = pendingTodosCount;
   const streak = currentStreak(countsByDay);
 
   return (
@@ -534,42 +635,21 @@ export function App(): JSX.Element {
           </div>
         </div>
 
-        {/* Steaming Pixel Espresso Mug & Streak Box */}
-        <div class="px-streak-box">
-          <div class="px-mug-frame">
-            <SteamingCoffeeMug palette={resolvedPalette} />
-          </div>
-          <div class="px-streak-info">
-            <span class="px-streak-val">{streak}D STREAK</span>
-            <span class="px-streak-sub">
-              {dayTargetTotal > 0
-                ? `Day: ${dayDeliveredTotal}/${dayTargetTotal} delivered`
-                : `${allSessions.length} local sessions`}
-            </span>
-            <div class="px-seg-bar">
-              <div
-                class="px-seg-fill"
-                style={{ width: `${Math.min(100, Math.max(8, streakFillPct))}%` }}
-              />
-            </div>
-          </div>
-        </div>
-
         {/* Mechanical Keycap Navigation */}
         <nav class="px-nav">
           <button
             class={`px-nav-btn ${tab === "diary" ? "active" : ""}`}
             onClick={() => setTab("diary")}
           >
-            <span>Dev Diary</span>
-            <span class="px-count-pill">{allSessions.length}</span>
+            <span>Journal</span>
+            <span class="px-count-pill">{activeSessions.length}</span>
           </button>
 
           <button
             class={`px-nav-btn ${tab === "tracker" ? "active" : ""}`}
             onClick={() => setTab("tracker")}
           >
-            <span>Done vs Pending</span>
+            <span>Tasks</span>
             {trackerAttentionCount > 0 ? (
               <span class="px-count-pill warn">{trackerAttentionCount}</span>
             ) : (
@@ -581,7 +661,7 @@ export function App(): JSX.Element {
             class={`px-nav-btn ${tab === "projects" ? "active" : ""}`}
             onClick={() => setTab("projects")}
           >
-            <span>Projects &amp; Repos</span>
+            <span>Projects</span>
             <span class="px-count-pill">{projectNames.length}</span>
           </button>
 
@@ -597,7 +677,7 @@ export function App(): JSX.Element {
             class={`px-nav-btn ${tab === "reports" ? "active" : ""}`}
             onClick={() => setTab("reports")}
           >
-            <span>Standup &amp; Reports</span>
+            <span>Reports</span>
           </button>
 
           <button
@@ -608,11 +688,33 @@ export function App(): JSX.Element {
           </button>
         </nav>
 
-        {/* 4 Connected Coding Harnesses Box */}
+        {/* Steaming Pixel Espresso Mug & Streak Box */}
+        <div class="px-streak-box">
+          <div class="px-mug-frame">
+            <SteamingCoffeeMug palette={resolvedPalette} />
+          </div>
+          <div class="px-streak-info">
+            <span class="px-streak-val">
+              {streak} {streak === 1 ? "DAY" : "DAYS"} STREAK
+            </span>
+            <span class="px-streak-sub">
+              {dayTargetTotal > 0
+                ? `${isWeekView ? "Week" : "Day"}: ${dayDeliveredTotal}/${dayTargetTotal} delivered`
+                : `${activeSessions.length} local sessions`}
+            </span>
+            <div class="px-seg-bar">
+              <div
+                class="px-seg-fill"
+                style={{ width: `${Math.min(100, Math.max(8, streakFillPct))}%` }}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Connected Agents Box */}
         <div class="px-harnesses-card">
           <div class="px-micro-heading">
             <span>CONNECTED AGENTS</span>
-            <span>4 HARNESSES</span>
           </div>
           <div class="px-harness-grid">
             <div
@@ -669,11 +771,25 @@ export function App(): JSX.Element {
             </div>
           </div>
 
-          <button class="px-sync-btn" onClick={sync} disabled={syncing}>
-            <span class={syncing ? "spin" : ""}>↻</span>
-            <span>{syncing ? "SYNCING..." : "SYNC AGENTS & GIT"}</span>
+          <button
+            class={`px-sync-btn ${syncToast && !syncing ? "done" : ""}`}
+            onClick={sync}
+            disabled={syncing}
+          >
+            {syncing ? (
+              <>
+                <span class="spin">↻</span>
+                <span>SYNCING...</span>
+              </>
+            ) : syncToast ? (
+              <span>{syncToast}</span>
+            ) : (
+              <>
+                <span>↻</span>
+                <span>SYNC AGENTS &amp; GIT</span>
+              </>
+            )}
           </button>
-          {syncToast && <div class="px-sync-toast">{syncToast}</div>}
         </div>
       </aside>
 
@@ -685,11 +801,14 @@ export function App(): JSX.Element {
             <header class="px-header-bar">
               <div>
                 <h1 class="px-page-title">
-                  {qLower ? `Search: "${searchQuery}"` : fmtDay(selectedDay)}
+                  {qLower ? `Search: "${searchQuery}"` : "Journal"}
                 </h1>
                 <p class="px-page-sub">
-                  Daily view of AI sessions, commits and pending
-                  deliveries
+                  {qLower
+                    ? "Matching sessions, commits and notes across your history"
+                    : isWeekView
+                    ? fmtWeekTitle(rangeStart, rangeEnd, todayYmd)
+                    : fmtDay(selectedDay)}
                 </p>
               </div>
 
@@ -702,7 +821,9 @@ export function App(): JSX.Element {
                   <span class="px-kpi-val">
                     {dayDeliveredTotal} / {dayTargetTotal}
                   </span>
-                  <span class="px-kpi-lbl">Delivered Today</span>
+                  <span class="px-kpi-lbl">
+                    {isWeekView ? "Week Delivered" : "Delivered"}
+                  </span>
                 </div>
                 <div
                   class="px-kpi-box clickable"
@@ -723,27 +844,154 @@ export function App(): JSX.Element {
               </div>
             </header>
 
-            {/* 52-Week Pixel Contribution Heatmap */}
+            {/* 52-Week Pixel Contribution Heatmap (Pure Annual Pulse) */}
             {!qLower && (
               <HeatmapSection
                 counts={countsByDay}
                 selectedDay={selectedDay}
+                diaryScope={diaryScope}
+                rangeStart={rangeStart}
+                rangeEnd={rangeEnd}
                 todayYmd={todayYmd}
                 totalSessions={visibleSessions.length}
                 totalCommits={totalCommitsCount}
                 repoCount={projectNames.length}
-                onSelectDay={setSelectedDay}
+                onSelectDay={selectSingleDay}
               />
             )}
 
-            {/* Search + Project Filter + 4-Agent Pixel Filter Pills */}
-            <div class="px-filter-bar">
-              <div class="px-filter-left">
-                <div class="px-search-wrap">
+            {/* Unified Journal Command Bar: Row 1 = Period + Agents, Row 2 = Full-width Search + Project */}
+            <div class="px-journal-bar">
+              <div class="px-journal-row">
+                {!qLower && (
+                  <div class="px-period-group">
+                    <button
+                      class="px-key-btn"
+                      title={
+                        diaryScope === "week" ? "Previous week" : "Previous day"
+                      }
+                      onClick={() => stepDiary(-1)}
+                    >
+                      ‹
+                    </button>
+                    <button
+                      class={`px-key-btn ${
+                        diaryScope === "day" && selectedDay === todayYmd
+                          ? "active"
+                          : ""
+                      }`}
+                      onClick={() => selectSingleDay(todayYmd)}
+                    >
+                      Today
+                    </button>
+                    <button
+                      class={`px-key-btn ${
+                        diaryScope === "day" &&
+                        selectedDay === addDays(todayYmd, -1)
+                          ? "active"
+                          : ""
+                      }`}
+                      onClick={() => selectSingleDay(addDays(todayYmd, -1))}
+                    >
+                      Yesterday
+                    </button>
+                    <button
+                      class={`px-key-btn ${
+                        diaryScope === "week" &&
+                        rangeStart === startOfIsoWeek(todayYmd)
+                          ? "active"
+                          : ""
+                      }`}
+                      title="Current week (Mon → Sun)"
+                      onClick={() => selectWeekContaining(todayYmd)}
+                    >
+                      This Week
+                    </button>
+                    <button
+                      class={`px-key-btn ${
+                        diaryScope === "week" &&
+                        rangeStart === addDays(startOfIsoWeek(todayYmd), -7)
+                          ? "active"
+                          : ""
+                      }`}
+                      title="Previous week (Mon → Sun)"
+                      onClick={() =>
+                        selectWeekContaining(
+                          addDays(startOfIsoWeek(todayYmd), -7)
+                        )
+                      }
+                    >
+                      Last Week
+                    </button>
+                    <button
+                      class="px-key-btn"
+                      title={diaryScope === "week" ? "Next week" : "Next day"}
+                      onClick={() => stepDiary(1)}
+                    >
+                      ›
+                    </button>
+                  </div>
+                )}
+
+                <div class="px-filter-pills" style={{ marginLeft: "auto" }}>
+                  <button
+                    class={`px-pill-btn ${
+                      harnessFilter === "all" ? "active" : ""
+                    }`}
+                    onClick={() => setHarnessFilter("all")}
+                  >
+                    All
+                  </button>
+                  <button
+                    class={`px-pill-btn ${
+                      harnessFilter === "opencode" ? "active" : ""
+                    }`}
+                    onClick={() => setHarnessFilter("opencode")}
+                    title={`OpenCode (${harnessCounts.opencode})`}
+                  >
+                    <AgentPixelIcon agent="opencode" />
+                    <span>OC</span>
+                  </button>
+                  <button
+                    class={`px-pill-btn ${
+                      harnessFilter === "claude-code" ? "active" : ""
+                    }`}
+                    onClick={() => setHarnessFilter("claude-code")}
+                    title={`Claude Code (${harnessCounts["claude-code"]})`}
+                  >
+                    <AgentPixelIcon agent="claude-code" />
+                    <span>CC</span>
+                  </button>
+                  <button
+                    class={`px-pill-btn ${
+                      harnessFilter === "pi" ? "active" : ""
+                    }`}
+                    onClick={() => setHarnessFilter("pi")}
+                    title={`Pi (${harnessCounts.pi})`}
+                  >
+                    <AgentPixelIcon agent="pi" />
+                    <span>Pi</span>
+                  </button>
+                  <button
+                    class={`px-pill-btn ${
+                      harnessFilter === "agy" ? "active" : ""
+                    }`}
+                    onClick={() => setHarnessFilter("agy")}
+                    title={`AGY (${harnessCounts.agy})`}
+                  >
+                    <AgentPixelIcon agent="agy" />
+                    <span>AGY</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="px-journal-search-row">
+                <div class="px-search-wrap" style={{ flex: 1, minWidth: 0 }}>
                   <input
                     ref={searchRef}
                     type="text"
                     class="px-search-input"
+                    style={{ width: "100%" }}
                     placeholder="Search sessions, commits, notes... (Ctrl+K)"
                     value={searchQuery}
                     onInput={(e) =>
@@ -778,75 +1026,45 @@ export function App(): JSX.Element {
                   ))}
                 </select>
               </div>
-
-              <div class="px-filter-pills">
-                <button
-                  class={`px-pill-btn ${
-                    harnessFilter === "all" ? "active" : ""
-                  }`}
-                  onClick={() => setHarnessFilter("all")}
-                >
-                  All ({harnessCounts.all})
-                </button>
-                <button
-                  class={`px-pill-btn ${
-                    harnessFilter === "opencode" ? "active" : ""
-                  }`}
-                  onClick={() => setHarnessFilter("opencode")}
-                >
-                  <AgentPixelIcon agent="opencode" />
-                  <span>OpenCode ({harnessCounts.opencode})</span>
-                </button>
-                <button
-                  class={`px-pill-btn ${
-                    harnessFilter === "claude-code" ? "active" : ""
-                  }`}
-                  onClick={() => setHarnessFilter("claude-code")}
-                >
-                  <AgentPixelIcon agent="claude-code" />
-                  <span>Claude ({harnessCounts["claude-code"]})</span>
-                </button>
-                <button
-                  class={`px-pill-btn ${
-                    harnessFilter === "pi" ? "active" : ""
-                  }`}
-                  onClick={() => setHarnessFilter("pi")}
-                >
-                  <AgentPixelIcon agent="pi" />
-                  <span>Pi ({harnessCounts.pi})</span>
-                </button>
-                <button
-                  class={`px-pill-btn ${
-                    harnessFilter === "agy" ? "active" : ""
-                  }`}
-                  onClick={() => setHarnessFilter("agy")}
-                >
-                  <AgentPixelIcon agent="agy" />
-                  <span>AGY ({harnessCounts.agy})</span>
-                </button>
-              </div>
             </div>
 
             {!qLower ? (
-              /* 2-Column Split Workspace: Left = Checklist, Right = Sessions & Commits */
-              <div class="px-split-workspace">
-                <DayChecklistPanel
-                  day={selectedDay}
-                  todayYmd={todayYmd}
-                  todos={allTodos}
-                  projects={projectNames}
-                  defaultProject={projectFilter}
-                  recentWipSessions={recentWipSessions}
-                  onSelectProject={setProjectFilter}
-                  onOpenTracker={() => setTab("tracker")}
-                  onChanged={load}
-                />
+              /* 2-Column Split on wide screens (>= 1280px); Full-width Timeline + optional Checklist toggle on compact windows */
+              <div
+                class={`px-split-workspace ${
+                  showCompactChecklist ? "show-compact-checklist" : ""
+                }`}
+              >
+                <div class="px-checklist-slot">
+                  <DayChecklistPanel
+                    rangeStart={rangeStart}
+                    rangeEnd={rangeEnd}
+                    isWeekView={isWeekView}
+                    todayYmd={todayYmd}
+                    todos={allTodos}
+                    projects={projectNames}
+                    defaultProject={projectFilter}
+                    recentWipSessions={recentWipSessions}
+                    onSelectProject={setProjectFilter}
+                    onOpenTracker={() => setTab("tracker")}
+                    onChanged={load}
+                  />
+                </div>
 
                 <DayTimelinePanel
-                  day={selectedDay}
+                  rangeStart={rangeStart}
+                  rangeEnd={rangeEnd}
+                  isWeekView={isWeekView}
                   sessions={visibleSessions}
                   standaloneCommits={visibleStandaloneCommits}
                   showCommits={showCommits}
+                  showCompactChecklist={showCompactChecklist}
+                  pendingChecklistCount={
+                    scopedTodos.filter((t) => t.status === "pending").length
+                  }
+                  onToggleCompactChecklist={() =>
+                    setShowCompactChecklist(!showCompactChecklist)
+                  }
                   onToggleCommits={() => setShowCommits(!showCommits)}
                   onChanged={load}
                   onSelectProject={setProjectFilter}
@@ -870,12 +1088,12 @@ export function App(): JSX.Element {
         {tab === "tracker" && (
           <AccomplishmentTrackerView
             todos={allTodos}
-            sessions={allSessions}
+            sessions={activeSessions}
             projects={projectNames}
             todayYmd={todayYmd}
             onChanged={load}
             onJumpToDay={(d) => {
-              setSelectedDay(d);
+              selectSingleDay(d);
               setTab("diary");
             }}
           />
@@ -887,6 +1105,9 @@ export function App(): JSX.Element {
             projects={allProjects}
             standaloneCommits={standaloneCommits}
             todos={allTodos}
+            hiddenProjects={hiddenProjects}
+            onSetProjectHidden={handleSetProjectHidden}
+            onWorkspacesChanged={load}
             onSelectProject={(p) => {
               setProjectFilter(p);
               setTab("diary");
@@ -918,6 +1139,9 @@ export function App(): JSX.Element {
 function HeatmapSection({
   counts,
   selectedDay,
+  diaryScope,
+  rangeStart,
+  rangeEnd,
   todayYmd,
   totalSessions,
   totalCommits,
@@ -926,6 +1150,9 @@ function HeatmapSection({
 }: {
   counts: Record<string, number>;
   selectedDay: string;
+  diaryScope: "day" | "week";
+  rangeStart: string;
+  rangeEnd: string;
   todayYmd: string;
   totalSessions: number;
   totalCommits: number;
@@ -933,6 +1160,7 @@ function HeatmapSection({
   onSelectDay: (d: string) => void;
 }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [hovered, setHovered] = useState<{ ds: string; n: number } | null>(null);
   const today = new Date();
 
   const start = new Date(today);
@@ -953,13 +1181,20 @@ function HeatmapSection({
   }
 
   let prevM = -1;
-  const monthLabels = weeks.map((days) => {
-    const m = parseYmd(days[0].ds).getMonth();
+  const rawMonthLabels = weeks.map((days) => {
+    const dt = parseYmd(days[0].ds);
+    const m = dt.getMonth();
     if (m !== prevM) {
+      const isNewYear = prevM !== -1 && m === 0;
       prevM = m;
-      return MONTHS[m];
+      return isNewYear ? `${MONTHS[m]} '${String(dt.getFullYear()).slice(-2)}` : MONTHS[m];
     }
     return "";
+  });
+  // Avoid colliding month labels when the first week is right before a month boundary
+  const monthLabels = rawMonthLabels.map((lbl, i) => {
+    if (i === 0 && (rawMonthLabels[1] || rawMonthLabels[2])) return "";
+    return lbl;
   });
 
   useEffect(() => {
@@ -971,94 +1206,88 @@ function HeatmapSection({
   return (
     <section class="px-heatmap-strip">
       <div class="px-heatmap-top">
-        <span>
-          <strong>52-Week Activity</strong> · {totalSessions} sessions +{" "}
-          {totalCommits} commits across {repoCount} repositories
-        </span>
+        <div class="px-heatmap-title-row">
+          <strong>52-Week Activity</strong>
+          {hovered ? (
+            <span class="px-heat-hover-pill">
+              {fmtDay(hovered.ds)} · {hovered.n} item{hovered.n === 1 ? "" : "s"}
+            </span>
+          ) : (
+            <span>
+              · {totalSessions} sessions + {totalCommits} commits across{" "}
+              {repoCount} repos
+            </span>
+          )}
+        </div>
 
-        <div class="px-day-nav">
-          <div class="px-heat-legend" title="Daily intensity">
-            <span>Less</span>
-            <i class="px-heat-cell" style={{ cursor: "default" }} />
-            <i class="px-heat-cell l1" style={{ cursor: "default" }} />
-            <i class="px-heat-cell l2" style={{ cursor: "default" }} />
-            <i class="px-heat-cell l3" style={{ cursor: "default" }} />
-            <i class="px-heat-cell l4" style={{ cursor: "default" }} />
-            <span>More</span>
-          </div>
-
-          <button
-            class="px-key-btn"
-            title="Previous day"
-            onClick={() => onSelectDay(addDays(selectedDay, -1))}
-          >
-            ‹
-          </button>
-          <button
-            class={`px-key-btn ${selectedDay === todayYmd ? "active" : ""}`}
-            onClick={() => onSelectDay(todayYmd)}
-          >
-            Today
-          </button>
-          <button
-            class={`px-key-btn ${
-              selectedDay === addDays(todayYmd, -1) ? "active" : ""
-            }`}
-            onClick={() => onSelectDay(addDays(todayYmd, -1))}
-          >
-            Yesterday
-          </button>
-          <button
-            class="px-key-btn"
-            title="Next day"
-            onClick={() => onSelectDay(addDays(selectedDay, 1))}
-          >
-            ›
-          </button>
+        <div class="px-heat-legend" title="Daily intensity">
+          <span>Less</span>
+          <i class="px-heat-cell" style={{ cursor: "default" }} />
+          <i class="px-heat-cell l1" style={{ cursor: "default" }} />
+          <i class="px-heat-cell l2" style={{ cursor: "default" }} />
+          <i class="px-heat-cell l3" style={{ cursor: "default" }} />
+          <i class="px-heat-cell l4" style={{ cursor: "default" }} />
+          <span>More</span>
         </div>
       </div>
 
-      <div class="px-heat-scroll" ref={scrollRef}>
-        <div class="px-heat-months">
-          {monthLabels.map((lbl, i) => (
-            <span key={i} class="px-heat-month-lbl">
-              {lbl}
-            </span>
-          ))}
-        </div>
-
-        <div class="px-heat-body">
-          <div class="px-heat-dow">
-            <span />
-            <span>Mon</span>
-            <span />
-            <span>Wed</span>
-            <span />
-            <span>Fri</span>
-            <span />
+      <div
+        class="px-heat-scroll"
+        ref={scrollRef}
+        onMouseLeave={() => setHovered(null)}
+      >
+        <div class="px-heat-inner">
+          <div class="px-heat-months">
+            {monthLabels.map((lbl, i) => (
+              <span key={i} class="px-heat-month-lbl">
+                {lbl}
+              </span>
+            ))}
           </div>
 
-          <div class="px-heat-grid">
-            {weeks.map((days, wIdx) => (
-              <div key={wIdx} class="px-heat-col">
-                {days.map((d) => {
-                  const lv = level(d.n);
-                  const isSel = d.ds === selectedDay;
-                  const isToday = d.ds === todayYmd;
-                  return (
-                    <button
-                      key={d.ds}
-                      disabled={d.future}
-                      class={`px-heat-cell ${lv ? `l${lv}` : ""} ${
-                        isSel ? "sel" : ""
-                      } ${isToday ? "today" : ""} ${d.future ? "future" : ""}`}
-                      title={`${fmtDay(d.ds)} — ${d.n} item(s)`}
-                      onClick={() => onSelectDay(d.ds)}
-                    />
-                  );
-                })}
-              </div>
-            ))}
+          <div class="px-heat-body">
+            <div class="px-heat-dow">
+              <span />
+              <span>Mon</span>
+              <span />
+              <span>Wed</span>
+              <span />
+              <span>Fri</span>
+              <span />
+            </div>
+
+            <div class="px-heat-grid">
+              {weeks.map((days, wIdx) => (
+                <div key={wIdx} class="px-heat-col">
+                  {days.map((d) => {
+                    const lv = level(d.n);
+                    const isSel =
+                      diaryScope === "day" && d.ds === selectedDay;
+                    const isInRange =
+                      diaryScope === "week" &&
+                      d.ds >= rangeStart &&
+                      d.ds <= rangeEnd;
+                    const isToday = d.ds === todayYmd;
+                    return (
+                      <button
+                        key={d.ds}
+                        disabled={d.future}
+                        class={`px-heat-cell ${lv ? `l${lv}` : ""} ${
+                          isSel ? "sel" : ""
+                        } ${isInRange ? "in-range" : ""} ${
+                          isToday ? "today" : ""
+                        } ${d.future ? "future" : ""}`}
+                        aria-label={`${fmtDay(d.ds)} — ${d.n} item(s)`}
+                        onMouseEnter={() =>
+                          !d.future && setHovered({ ds: d.ds, n: d.n })
+                        }
+                        onClick={() => onSelectDay(d.ds)}
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -1070,7 +1299,9 @@ function HeatmapSection({
 // Left Column: DayChecklistPanel ("CHECKLIST · DONE VS PENDING")
 // ============================================================================
 function DayChecklistPanel({
-  day,
+  rangeStart,
+  rangeEnd,
+  isWeekView,
   todayYmd,
   todos,
   projects,
@@ -1080,7 +1311,9 @@ function DayChecklistPanel({
   onOpenTracker,
   onChanged,
 }: {
-  day: string;
+  rangeStart: string;
+  rangeEnd: string;
+  isWeekView: boolean;
   todayYmd: string;
   todos: TodoItem[];
   projects: string[];
@@ -1098,12 +1331,16 @@ function DayChecklistPanel({
     setProject(defaultProject);
   }, [defaultProject]);
 
-  const dayTodos = todos.filter((t) => t.day === day && t.status !== "skipped");
+  const includesToday = todayYmd >= rangeStart && todayYmd <= rangeEnd;
+  const addTargetDay = includesToday ? todayYmd : rangeStart;
+
+  const dayTodos = todos.filter(
+    (t) => t.day >= rangeStart && t.day <= rangeEnd && t.status !== "skipped"
+  );
   const pendingDayCount = dayTodos.filter((t) => t.status === "pending").length;
-  const overdueTodos =
-    day === todayYmd
-      ? todos.filter((t) => t.status === "pending" && t.day < todayYmd)
-      : [];
+  const overdueTodos = includesToday
+    ? todos.filter((t) => t.status === "pending" && t.day < rangeStart)
+    : [];
 
   const wipRepos = Array.from(
     new Set(recentWipSessions.map((s) => s.projectName))
@@ -1115,7 +1352,7 @@ function DayChecklistPanel({
     if (!clean) return;
     try {
       await invoke("add_todo", {
-        day,
+        day: addTargetDay,
         title: clean,
         projectName: project,
         priority: highPrio ? "high" : "normal",
@@ -1148,7 +1385,7 @@ function DayChecklistPanel({
   return (
     <section class="px-panel">
       <div class="px-panel-header">
-        <span class="px-panel-title">CHECKLIST · DONE VS PENDING</span>
+        <span class="px-panel-title">CHECKLIST · TASKS</span>
         <span
           class={`px-count-pill ${pendingDayCount > 0 ? "warn" : "ok"}`}
         >
@@ -1210,7 +1447,7 @@ function DayChecklistPanel({
 
       {dayTodos.length === 0 ? (
         <div class="px-empty-box">
-          <strong>NO TASKS ON THIS DAY</strong>
+          <strong>{isWeekView ? "NO TASKS THIS WEEK" : "NO TASKS ON THIS DAY"}</strong>
           Add deliveries above or click <code>+ TASK</code> on any
           session beside.
         </div>
@@ -1234,6 +1471,9 @@ function DayChecklistPanel({
                   <div>
                     <div class="px-todo-text">{t.title}</div>
                     <div class="px-todo-meta">
+                      {isWeekView && (
+                        <span class="px-metric">{fmtShortDay(t.day)}</span>
+                      )}
                       {t.projectName && (
                         <span
                           class="px-proj-tag"
@@ -1288,32 +1528,42 @@ function DayChecklistPanel({
 // Right Column: DayTimelinePanel ("TIMELINE · SESSIONS & COMMITS")
 // ============================================================================
 function DayTimelinePanel({
-  day,
+  rangeStart,
+  rangeEnd,
+  isWeekView,
   sessions,
   standaloneCommits,
   showCommits,
+  showCompactChecklist,
+  pendingChecklistCount,
+  onToggleCompactChecklist,
   onToggleCommits,
   onChanged,
   onSelectProject,
 }: {
-  day: string;
+  rangeStart: string;
+  rangeEnd: string;
+  isWeekView: boolean;
   sessions: Session[];
   standaloneCommits: Commit[];
   showCommits: boolean;
+  showCompactChecklist: boolean;
+  pendingChecklistCount: number;
+  onToggleCompactChecklist: () => void;
   onToggleCommits: () => void;
   onChanged: () => void;
   onSelectProject: (p: string) => void;
 }): JSX.Element {
+  const [expandAll, setExpandAll] = useState(false);
+
   const daySessions = sessions.filter(
-    (s) =>
-      s.endedDate === day ||
-      s.startedDate === day ||
-      (s.isMultiday && s.startedDate <= day && s.endedDate >= day)
+    (s) => s.startedDate <= rangeEnd && s.endedDate >= rangeStart
   );
 
-  const dayCommits = standaloneCommits.filter(
-    (c) => ymd(new Date(c.committedAtMs)) === day
-  );
+  const dayCommits = standaloneCommits.filter((c) => {
+    const cd = ymd(new Date(c.committedAtMs));
+    return cd >= rangeStart && cd <= rangeEnd;
+  });
 
   return (
     <section class="px-panel">
@@ -1321,20 +1571,43 @@ function DayTimelinePanel({
         <span class="px-panel-title">
           TIMELINE · SESSIONS ({daySessions.length}) &amp; COMMITS
         </span>
-        <button
-          type="button"
-          class={`px-key-btn ${showCommits ? "active" : ""}`}
-          onClick={onToggleCommits}
-        >
-          Commits: {showCommits ? "ON" : "OFF"}
-        </button>
+        <div class="px-board-actions">
+          <button
+            type="button"
+            class={`px-key-btn px-compact-checklist-btn ${
+              showCompactChecklist ? "active" : ""
+            }`}
+            onClick={onToggleCompactChecklist}
+          >
+            Tasks{pendingChecklistCount > 0 ? ` (${pendingChecklistCount})` : ""}
+          </button>
+          {daySessions.length > 0 && (
+            <button
+              type="button"
+              class="px-key-btn"
+              onClick={() => setExpandAll(!expandAll)}
+            >
+              {expandAll ? "Collapse all" : "Expand all"}
+            </button>
+          )}
+          <button
+            type="button"
+            class={`px-key-btn ${showCommits ? "active" : ""}`}
+            onClick={onToggleCommits}
+          >
+            Commits: {showCommits ? "ON" : "OFF"}
+          </button>
+        </div>
       </div>
 
       {daySessions.length === 0 && (!showCommits || dayCommits.length === 0) ? (
         <div class="px-empty-box">
-          <strong>QUIET DAY IN THE DIARY</strong>
+          <strong>{isWeekView ? "QUIET WEEK" : "QUIET DAY"}</strong>
           No sessions (OpenCode, Claude Code, Pi or AGY) or standalone commits
-          recorded on {fmtDay(day)}.
+          recorded{" "}
+          {isWeekView
+            ? `between ${fmtShortDay(rangeStart)} and ${fmtShortDay(rangeEnd)}.`
+            : `on ${fmtDay(rangeStart)}.`}
         </div>
       ) : (
         <div class="px-sessions-list">
@@ -1342,7 +1615,9 @@ function DayTimelinePanel({
             <PixelSessionCard
               key={s.id}
               session={s}
-              currentDay={day}
+              currentDay={isWeekView ? s.endedDate : rangeStart}
+              showDateBadge={isWeekView}
+              forceExpanded={expandAll}
               onChanged={onChanged}
               onSelectProject={onSelectProject}
             />
@@ -1352,7 +1627,13 @@ function DayTimelinePanel({
             dayCommits.map((c) => (
               <div key={c.hash} class="px-standalone-commit">
                 <div class="px-commit-row">
-                  <span>{fmtTime(c.committedAtMs)}</span>
+                  <span>
+                    {isWeekView
+                      ? `${fmtShortDay(ymd(new Date(c.committedAtMs)))} · ${fmtTime(
+                          c.committedAtMs
+                        )}`
+                      : fmtTime(c.committedAtMs)}
+                  </span>
                   <span class="px-commit-hash">{c.hash.slice(0, 7)}</span>
                   <span>{c.message}</span>
                 </div>
@@ -1449,19 +1730,26 @@ function PixelSessionCard({
   session: s,
   currentDay,
   showDateBadge,
+  forceExpanded = false,
   onChanged,
   onSelectProject,
 }: {
   session: Session;
   currentDay: string;
   showDateBadge?: boolean;
+  forceExpanded?: boolean;
   onChanged: () => void;
   onSelectProject: (p: string) => void;
 }): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteText, setNoteText] = useState(s.note || "");
   const [savingNote, setSavingNote] = useState(false);
   const [taskCreated, setTaskCreated] = useState(false);
+
+  useEffect(() => {
+    setExpanded(forceExpanded);
+  }, [forceExpanded]);
 
   const isContinued = s.isMultiday && s.startedDate !== currentDay;
   const isStarting = s.isMultiday && s.startedDate === currentDay;
@@ -1484,7 +1772,9 @@ function PixelSessionCard({
     }
   }
 
-  async function setDelivery(nextStatus: "shipped" | "wip" | "blocked") {
+  async function setDelivery(
+    nextStatus: "shipped" | "wip" | "blocked" | "ignored"
+  ) {
     try {
       await invoke("set_session_status", {
         sessionId: s.id,
@@ -1513,159 +1803,233 @@ function PixelSessionCard({
     }
   }
 
+  const statusLabel =
+    effStatus === "shipped"
+      ? "✓ SHIPPED"
+      : effStatus === "blocked"
+      ? "⚠ BLOCKED"
+      : effStatus === "ignored"
+      ? "IGNORED"
+      : "⏳ WIP";
+
   return (
-    <article class="px-session-card">
-      <div class="px-sess-top">
-        <div class="px-sess-badges">
-          {showDateBadge && <span class="px-metric">{s.endedDate}</span>}
+    <article
+      class={`px-session-card ${expanded ? "expanded" : "compact"} ${
+        effStatus === "ignored" ? "ignored" : ""
+      }`}
+    >
+      {/* Compact Scannable Summary Row (Click anywhere to toggle details) */}
+      <div
+        class="px-sess-summary"
+        onClick={() => setExpanded(!expanded)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setExpanded(!expanded);
+          }
+        }}
+      >
+        <div class="px-sess-summary-left">
+          <AgentPixelIcon agent={h.key} />
           <span
             class="px-proj-tag"
-            onClick={() => onSelectProject(s.projectName)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectProject(s.projectName);
+            }}
             title={`Filter by ${s.projectName}`}
           >
             {s.projectName}
           </span>
-          <span class={`px-harness-tag ${h.css}`}>
-            <AgentPixelIcon agent={h.key} />
-            <span>
-              {h.label}
-              {s.modelId ? ` · ${s.modelId}` : ""}
-            </span>
-          </span>
-          {s.isMultiday && (
-            <span class="px-metric" title={`Active for ${s.daySpan} days`}>
-              ✦ {s.daySpan}d
+          {showDateBadge && (
+            <span class="px-sess-mini-meta">{fmtShortDay(s.endedDate)}</span>
+          )}
+          <span class="px-sess-summary-title">{s.title}</span>
+          {s.note && (
+            <span class="px-sess-mini-meta" title={s.note}>
+              📌
             </span>
           )}
         </div>
 
-        <div class="px-sess-actions">
-          <div class="px-delivery-group" title="Session delivery status">
-            <button
-              type="button"
-              class={`px-status-btn shipped ${
-                effStatus === "shipped" ? "active" : ""
-              }`}
-              onClick={() => setDelivery("shipped")}
-            >
-              ✓ SHIPPED
-            </button>
-            <button
-              type="button"
-              class={`px-status-btn wip ${effStatus === "wip" ? "active" : ""}`}
-              onClick={() => setDelivery("wip")}
-            >
-              ⏳ WIP
-            </button>
-            <button
-              type="button"
-              class={`px-status-btn blocked ${
-                effStatus === "blocked" ? "active" : ""
-              }`}
-              onClick={() => setDelivery("blocked")}
-            >
-              ⚠ BLOCKED
-            </button>
-          </div>
-
-          <button
-            type="button"
-            class="px-mini-btn"
-            onClick={createFollowUpTask}
-            title="Create a pending task from this session"
-          >
-            {taskCreated ? "✓ TASK" : "+ TASK"}
-          </button>
-          <button
-            type="button"
-            class="px-mini-btn"
-            onClick={() => setEditingNote(!editingNote)}
-          >
-            {s.note ? "✎ NOTE" : "+ NOTE"}
-          </button>
+        <div class="px-sess-summary-right">
+          <span class="px-sess-mini-meta">
+            {fmtTime(s.endedAtMs)} · {fmtDur(s.endedAtMs - s.startedAtMs)}
+            {s.commits.length > 0
+              ? ` · ${s.commits.length}c`
+              : s.filesChanged > 0
+              ? ` · ${s.filesChanged}f`
+              : ""}
+          </span>
+          <span class={`px-status-btn ${effStatus} active`}>{statusLabel}</span>
+          <span class="px-sess-chevron">{expanded ? "▾" : "▸"}</span>
         </div>
       </div>
 
-      <h4 class="px-sess-title">{s.title}</h4>
-
-      {s.isMultiday && (
-        <div class="px-multiday-strip">
-          {isContinued
-            ? `⏱ Continued session: started on ${s.startedDate} (${fmtTime(
-                s.startedAtMs
-              )}) → updated on ${s.endedDate} (${fmtTime(s.endedAtMs)})`
-            : isStarting
-            ? `⏱ Started this day: active until ${s.endedDate} (${s.daySpan} days)`
-            : `⏱ Multi-day: ${s.startedDate} → ${s.endedDate} (${s.daySpan}d)`}
-        </div>
-      )}
-
-      <div class="px-sess-metrics">
-        <span class="px-metric">
-          {fmtTime(s.startedAtMs)}–{fmtTime(s.endedAtMs)} (
-          {fmtDur(s.endedAtMs - s.startedAtMs)})
-        </span>
-        <span class="px-metric">{s.messageCount} steps</span>
-        {(s.tokensInput > 0 || s.tokensOutput > 0) && (
-          <span class="px-metric">
-            {fmtTok(s.tokensInput)} in → {fmtTok(s.tokensOutput)} out
-            {s.tokensReasoning > 0 ? ` (+${fmtTok(s.tokensReasoning)} cache)` : ""}
-          </span>
-        )}
-        {s.additions + s.deletions > 0 ? (
-          <span class="px-metric">
-            <span class="px-diff-add">+{s.additions}</span> /{" "}
-            <span class="px-diff-del">−{s.deletions}</span> · {s.filesChanged}{" "}
-            files
-          </span>
-        ) : (
-          s.filesChanged > 0 && (
-            <span class="px-metric">{s.filesChanged} files touched</span>
-          )
-        )}
-        {s.cost > 0 && <span class="px-metric">${s.cost.toFixed(3)}</span>}
-      </div>
-
-      {s.note && !editingNote && (
-        <div class="px-note-display">📌 {s.note}</div>
-      )}
-
-      {editingNote && (
-        <div class="px-note-editor">
-          <textarea
-            class="px-textarea"
-            placeholder="Record decisions, blockers or what is missing..."
-            value={noteText}
-            onInput={(e) => setNoteText((e.target as HTMLTextAreaElement).value)}
-          />
-          <div class="px-board-actions">
-            <button
-              type="button"
-              class="px-btn-brand"
-              onClick={saveNote}
-              disabled={savingNote}
-            >
-              {savingNote ? "SAVING..." : "SAVE NOTE"}
-            </button>
-            <button
-              type="button"
-              class="px-key-btn"
-              onClick={() => setEditingNote(false)}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
-      {s.commits.length > 0 && (
-        <div class="px-commits-box">
-          {s.commits.map((c) => (
-            <div key={c.hash} class="px-commit-row">
-              <span class="px-commit-hash">{c.hash.slice(0, 7)}</span>
-              <span>{c.message}</span>
+      {/* Expandable Details Drawer */}
+      {expanded && (
+        <div class="px-sess-details">
+          <div class="px-sess-top">
+            <div class="px-sess-badges">
+              <span class={`px-harness-tag ${h.css}`}>
+                <AgentPixelIcon agent={h.key} />
+                <span>
+                  {h.label}
+                  {s.modelId ? ` · ${s.modelId}` : ""}
+                </span>
+              </span>
+              {s.isMultiday && (
+                <span class="px-metric" title={`Active for ${s.daySpan} days`}>
+                  ✦ {s.daySpan}d
+                </span>
+              )}
             </div>
-          ))}
+
+            <div class="px-sess-actions">
+              <div class="px-delivery-group" title="Session delivery status">
+                <button
+                  type="button"
+                  class={`px-status-btn shipped ${
+                    effStatus === "shipped" ? "active" : ""
+                  }`}
+                  onClick={() => setDelivery("shipped")}
+                >
+                  ✓ SHIPPED
+                </button>
+                <button
+                  type="button"
+                  class={`px-status-btn wip ${
+                    effStatus === "wip" ? "active" : ""
+                  }`}
+                  onClick={() => setDelivery("wip")}
+                >
+                  ⏳ WIP
+                </button>
+                <button
+                  type="button"
+                  class={`px-status-btn blocked ${
+                    effStatus === "blocked" ? "active" : ""
+                  }`}
+                  onClick={() => setDelivery("blocked")}
+                >
+                  ⚠ BLOCKED
+                </button>
+                <button
+                  type="button"
+                  class={`px-status-btn ignored ${
+                    effStatus === "ignored" ? "active" : ""
+                  }`}
+                  onClick={() => setDelivery("ignored")}
+                  title="Mark as non-deliverable / ignore in triage"
+                >
+                  IGNORE
+                </button>
+              </div>
+
+              <button
+                type="button"
+                class="px-mini-btn"
+                onClick={createFollowUpTask}
+                title="Create a pending task from this session"
+              >
+                {taskCreated ? "✓ TASK" : "+ TASK"}
+              </button>
+              <button
+                type="button"
+                class="px-mini-btn"
+                onClick={() => setEditingNote(!editingNote)}
+              >
+                {s.note ? "✎ NOTE" : "+ NOTE"}
+              </button>
+            </div>
+          </div>
+
+          {s.isMultiday && (
+            <div class="px-multiday-strip">
+              {isContinued
+                ? `⏱ Continued session: started on ${s.startedDate} (${fmtTime(
+                    s.startedAtMs
+                  )}) → updated on ${s.endedDate} (${fmtTime(s.endedAtMs)})`
+                : isStarting
+                ? `⏱ Started this day: active until ${s.endedDate} (${s.daySpan} days)`
+                : `⏱ Multi-day: ${s.startedDate} → ${s.endedDate} (${s.daySpan}d)`}
+            </div>
+          )}
+
+          <div class="px-sess-metrics">
+            <span class="px-metric">
+              {fmtTime(s.startedAtMs)}–{fmtTime(s.endedAtMs)} (
+              {fmtDur(s.endedAtMs - s.startedAtMs)})
+            </span>
+            <span class="px-metric">{s.messageCount} steps</span>
+            {(s.tokensInput > 0 || s.tokensOutput > 0) && (
+              <span class="px-metric">
+                {fmtTok(s.tokensInput)} in → {fmtTok(s.tokensOutput)} out
+                {s.tokensReasoning > 0
+                  ? ` (+${fmtTok(s.tokensReasoning)} cache)`
+                  : ""}
+              </span>
+            )}
+            {s.additions + s.deletions > 0 ? (
+              <span class="px-metric">
+                <span class="px-diff-add">+{s.additions}</span> /{" "}
+                <span class="px-diff-del">−{s.deletions}</span> ·{" "}
+                {s.filesChanged} files
+              </span>
+            ) : (
+              s.filesChanged > 0 && (
+                <span class="px-metric">{s.filesChanged} files touched</span>
+              )
+            )}
+            {s.cost > 0 && <span class="px-metric">${s.cost.toFixed(3)}</span>}
+          </div>
+
+          {s.note && !editingNote && (
+            <div class="px-note-display">📌 {s.note}</div>
+          )}
+
+          {editingNote && (
+            <div class="px-note-editor">
+              <textarea
+                class="px-textarea"
+                placeholder="Record decisions, blockers or what is missing..."
+                value={noteText}
+                onInput={(e) =>
+                  setNoteText((e.target as HTMLTextAreaElement).value)
+                }
+              />
+              <div class="px-board-actions">
+                <button
+                  type="button"
+                  class="px-btn-brand"
+                  onClick={saveNote}
+                  disabled={savingNote}
+                >
+                  {savingNote ? "SAVING..." : "SAVE NOTE"}
+                </button>
+                <button
+                  type="button"
+                  class="px-key-btn"
+                  onClick={() => setEditingNote(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {s.commits.length > 0 && (
+            <div class="px-commits-box">
+              {s.commits.map((c) => (
+                <div key={c.hash} class="px-commit-row">
+                  <span class="px-commit-hash">{c.hash.slice(0, 7)}</span>
+                  <span>{c.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </article>
@@ -1673,7 +2037,7 @@ function PixelSessionCard({
 }
 
 // ============================================================================
-// Tab 2: AccomplishmentTrackerView ("Done vs Pending - Delivery Radar")
+// Tab 2: AccomplishmentTrackerView (Focused Task List + AI Triage Inbox)
 // ============================================================================
 function AccomplishmentTrackerView({
   todos,
@@ -1694,36 +2058,66 @@ function AccomplishmentTrackerView({
   const [project, setProject] = useState("");
   const [targetDay, setTargetDay] = useState(todayYmd);
   const [highPrio, setHighPrio] = useState(false);
-
-  const pendingTodos = todos.filter((t) => t.status === "pending");
-  const overdueCount = pendingTodos.filter((t) => t.day < todayYmd).length;
-  const doneTodos = todos.filter((t) => t.status === "done");
-
-  const recentCutoff = Date.now() - 14 * 86_400_000;
-  const wipSessions = sessions.filter(
-    (s) =>
-      s.endedAtMs >= recentCutoff && effectiveDeliveryStatus(s) !== "shipped"
+  const [listFilter, setListFilter] = useState<"pending" | "done" | "all">(
+    "pending"
   );
-  const recentShippedSessions = sessions
-    .filter(
-      (s) =>
-        s.endedAtMs >= recentCutoff && effectiveDeliveryStatus(s) === "shipped"
-    )
-    .slice(0, 18);
+  const [projFilter, setProjFilter] = useState("");
+  const [showZeroEditChats, setShowZeroEditChats] = useState(false);
 
-  const totalItems =
-    doneTodos.length +
-    recentShippedSessions.length +
-    pendingTodos.length +
-    wipSessions.length;
+  const visibleTodosBase = todos.filter(
+    (t) =>
+      t.status !== "skipped" &&
+      (!projFilter || t.projectName === projFilter)
+  );
+  const pendingTodos = visibleTodosBase
+    .filter((t) => t.status === "pending")
+    .sort((a, b) => {
+      const aPri = a.priority === "high" ? 0 : 1;
+      const bPri = b.priority === "high" ? 0 : 1;
+      if (aPri !== bPri) return aPri - bPri;
+      return a.day.localeCompare(b.day);
+    });
+  const doneTodos = visibleTodosBase
+    .filter((t) => t.status === "done")
+    .sort((a, b) => (b.completedAtMs || b.createdAtMs) - (a.completedAtMs || a.createdAtMs));
+
+  const overdueCount = todos.filter(
+    (t) => t.status === "pending" && t.day < todayYmd
+  ).length;
+
+  const displayedTodos =
+    listFilter === "pending"
+      ? pendingTodos
+      : listFilter === "done"
+      ? doneTodos
+      : [...pendingTodos, ...doneTodos];
+
+  const linkedSessionIds = new Set(
+    todos.map((t) => t.linkedSessionId).filter(Boolean) as string[]
+  );
+  const recentCutoff = Date.now() - 14 * 86_400_000;
+
+  const allUncommittedRecent = sessions.filter((s) => {
+    const st = effectiveDeliveryStatus(s);
+    return (
+      s.endedAtMs >= recentCutoff &&
+      st !== "shipped" &&
+      st !== "ignored" &&
+      !linkedSessionIds.has(s.id) &&
+      (!projFilter || s.projectName === projFilter)
+    );
+  });
+
+  const triageSessions = showZeroEditChats
+    ? allUncommittedRecent
+    : allUncommittedRecent.filter(sessionTouchedCode);
+
+  const hiddenZeroEditCount =
+    allUncommittedRecent.length - allUncommittedRecent.filter(sessionTouchedCode).length;
+
+  const totalTracked = pendingTodos.length + doneTodos.length;
   const donePct =
-    totalItems > 0
-      ? Math.round(
-          ((doneTodos.length + recentShippedSessions.length) / totalItems) * 100
-        )
-      : 0;
-  const wipPct =
-    totalItems > 0 ? Math.round((wipSessions.length / totalItems) * 100) : 0;
+    totalTracked > 0 ? Math.round((doneTodos.length / totalTracked) * 100) : 100;
 
   async function addTask(e: Event) {
     e.preventDefault();
@@ -1737,6 +2131,7 @@ function AccomplishmentTrackerView({
     });
     setTitle("");
     setHighPrio(false);
+    setListFilter("pending");
     onChanged();
   }
 
@@ -1755,15 +2150,18 @@ function AccomplishmentTrackerView({
     onChanged();
   }
 
-  async function markSessionShipped(sessionId: string) {
-    await invoke("set_session_status", { sessionId, status: "shipped" });
+  async function setSessionDelivery(
+    sessionId: string,
+    status: "shipped" | "ignored"
+  ) {
+    await invoke("set_session_status", { sessionId, status });
     onChanged();
   }
 
   async function promoteSessionToTodo(s: Session) {
     await invoke("add_todo", {
       day: todayYmd,
-      title: `Finish & commit: ${s.title}`,
+      title: s.title,
       projectName: s.projectName,
       priority: s.status === "blocked" ? "high" : "normal",
       linkedSessionId: s.id,
@@ -1775,135 +2173,208 @@ function AccomplishmentTrackerView({
     <div class="px-view">
       <header class="px-header-bar">
         <div>
-          <h1 class="px-page-title">Done vs Pending — Delivery Radar</h1>
+          <h1 class="px-page-title">Tasks</h1>
           <p class="px-page-sub">
-            Everything left pending, AI sessions without commits and completed
-            deliveries
+            Deliverables and optional AI triage
           </p>
         </div>
-        {overdueCount > 0 && (
-          <button type="button" class="px-btn-brand" onClick={carryOverAll}>
-            ↷ MOVE {overdueCount} OVERDUE TO TODAY
-          </button>
-        )}
+
+        <div class="px-kpi-row">
+          <div class="px-kpi-box">
+            <span class="px-kpi-val">{pendingTodos.length}</span>
+            <span class="px-kpi-lbl">Pending</span>
+          </div>
+          <div class="px-kpi-box">
+            <span class="px-kpi-val">{doneTodos.length}</span>
+            <span class="px-kpi-lbl">Completed</span>
+          </div>
+          <div class="px-kpi-box">
+            <span class="px-kpi-val">{donePct}%</span>
+            <span class="px-kpi-lbl">Completion</span>
+          </div>
+          {overdueCount > 0 && (
+            <button type="button" class="px-btn-brand" onClick={carryOverAll}>
+              ↷ MOVE {overdueCount} OVERDUE TO TODAY
+            </button>
+          )}
+        </div>
       </header>
 
-      <section class="px-panel px-progress-strip">
-        <div class="px-micro-heading">
-          <span>
-            14-DAY BALANCE: {donePct}% DELIVERED · {pendingTodos.length}{" "}
-            PENDING · {wipSessions.length} SESSIONS WITHOUT COMMIT
-          </span>
-        </div>
-
-        <div class="px-ratio-bar">
-          <div class="px-ratio-done" style={{ width: `${donePct}%` }} />
-          <div class="px-ratio-wip" style={{ width: `${wipPct}%` }} />
-        </div>
-
-        <form class="px-add-row" style={{ flexWrap: "wrap" }} onSubmit={addTask}>
-          <input
-            type="text"
-            class="px-add-input"
-            style={{ minWidth: "220px" }}
-            placeholder="+ Plan a goal or engineering task..."
-            value={title}
-            onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
-          />
-          <select
-            class="px-select"
-            value={project}
-            onChange={(e) => setProject((e.target as HTMLSelectElement).value)}
-          >
-            <option value="">Any Project</option>
-            {projects.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-          <input
-            type="date"
-            class="px-select"
-            value={targetDay}
-            onChange={(e) =>
-              setTargetDay((e.target as HTMLInputElement).value || todayYmd)
-            }
-          />
-          <button
-            type="button"
-            class={`px-key-btn ${highPrio ? "active" : ""}`}
-            onClick={() => setHighPrio(!highPrio)}
-          >
-            {highPrio ? "! HIGH" : "Normal"}
-          </button>
-          <button type="submit" class="px-btn-brand">
-            + ADD
-          </button>
-        </form>
-      </section>
-
-      {/* 3-Column Board */}
-      <div class="px-board-3col">
-        {/* Column 1: Pending */}
+      {/* Focused 2-Column Layout: Left = My Tasks, Right = Optional AI Triage Inbox */}
+      <div class="px-tasks-layout">
+        {/* PRIMARY: MY TASKS */}
         <section class="px-panel">
           <div class="px-panel-header">
-            <span class="px-panel-title">PENDING / NOT DONE</span>
-            <span class="px-count-pill warn">{pendingTodos.length}</span>
+            <span class="px-panel-title">MY TASKS</span>
+            <div class="px-filter-pills">
+              <button
+                type="button"
+                class={`px-key-btn ${listFilter === "pending" ? "active" : ""}`}
+                onClick={() => setListFilter("pending")}
+              >
+                Pending ({pendingTodos.length})
+              </button>
+              <button
+                type="button"
+                class={`px-key-btn ${listFilter === "done" ? "active" : ""}`}
+                onClick={() => setListFilter("done")}
+              >
+                Done ({doneTodos.length})
+              </button>
+              <button
+                type="button"
+                class={`px-key-btn ${listFilter === "all" ? "active" : ""}`}
+                onClick={() => setListFilter("all")}
+              >
+                All ({totalTracked})
+              </button>
+              <select
+                class="px-select"
+                value={projFilter}
+                onChange={(e) =>
+                  setProjFilter((e.target as HTMLSelectElement).value)
+                }
+              >
+                <option value="">All Projects</option>
+                {projects.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div class="px-todo-list">
-            {pendingTodos.length === 0 ? (
-              <span class="px-hint">
-                No open items in the backlog.
-              </span>
-            ) : (
-              pendingTodos.map((t) => {
-                const isOverdue = t.day < todayYmd;
+          <form
+            class="px-add-row"
+            style={{ flexWrap: "wrap", marginBottom: "14px" }}
+            onSubmit={addTask}
+          >
+            <input
+              type="text"
+              class="px-add-input"
+              style={{ minWidth: "220px" }}
+              placeholder="+ Add a concrete task or deliverable..."
+              value={title}
+              onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
+            />
+            <select
+              class="px-select"
+              value={project}
+              onChange={(e) =>
+                setProject((e.target as HTMLSelectElement).value)
+              }
+            >
+              <option value="">Any Project</option>
+              {projects.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              class="px-select"
+              value={targetDay}
+              onChange={(e) =>
+                setTargetDay((e.target as HTMLInputElement).value || todayYmd)
+              }
+            />
+            <button
+              type="button"
+              class={`px-key-btn ${highPrio ? "active" : ""}`}
+              onClick={() => setHighPrio(!highPrio)}
+            >
+              {highPrio ? "! HIGH" : "Normal"}
+            </button>
+            <button type="submit" class="px-btn-brand">
+              + ADD
+            </button>
+          </form>
+
+          {displayedTodos.length === 0 ? (
+            <div class="px-empty-box">
+              <strong>
+                {listFilter === "pending"
+                  ? "ALL CLEAR — NO PENDING TASKS"
+                  : "NO TASKS MATCHING THIS FILTER"}
+              </strong>
+              Add a task above, or promote a code session from the AI Triage
+              panel on the right.
+            </div>
+          ) : (
+            <div class="px-todo-list">
+              {displayedTodos.map((t) => {
+                const isDone = t.status === "done";
+                const isOverdue = !isDone && t.day < todayYmd;
+                const isToday = t.day === todayYmd;
                 return (
-                  <div key={t.id} class="px-board-card">
-                    <div class="px-todo-meta" style={{ marginTop: 0 }}>
-                      {t.projectName ? (
-                        <span class="px-proj-tag">{t.projectName}</span>
-                      ) : (
-                        <span>General</span>
-                      )}
-                      {t.priority === "high" && (
-                        <span class="px-prio-tag">HIGH</span>
-                      )}
-                      <span
-                        style={{
-                          marginLeft: "auto",
-                          cursor: "pointer",
-                          color: isOverdue
-                            ? "var(--wip-color)"
-                            : "var(--text-muted)",
-                        }}
-                        onClick={() => onJumpToDay(t.day)}
+                  <div
+                    key={t.id}
+                    class={`px-todo-item ${isDone ? "done" : ""}`}
+                  >
+                    <div
+                      class="px-todo-left"
+                      onClick={() =>
+                        setTodoStatus(t.id, isDone ? "pending" : "done")
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="px-checkbox"
+                        aria-label="Toggle task"
                       >
-                        {isOverdue ? `Overdue · ${t.day}` : t.day}
-                      </span>
+                        {isDone ? "✓" : ""}
+                      </button>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div class="px-todo-text">{t.title}</div>
+                        <div class="px-todo-meta">
+                          {t.projectName && (
+                            <span class="px-proj-tag">{t.projectName}</span>
+                          )}
+                          {t.priority === "high" && !isDone && (
+                            <span class="px-prio-tag">HIGH</span>
+                          )}
+                          <span
+                            style={{
+                              cursor: "pointer",
+                              color: isOverdue
+                                ? "var(--wip-color)"
+                                : isToday && !isDone
+                                ? "var(--brand-primary)"
+                                : "var(--text-muted)",
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onJumpToDay(t.day);
+                            }}
+                            title="Open this day in Journal"
+                          >
+                            {isOverdue
+                              ? `Overdue · ${fmtShortDay(t.day)}`
+                              : isToday
+                              ? "Today"
+                              : fmtShortDay(t.day)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div class="px-todo-text">{t.title}</div>
+
                     <div class="px-board-actions">
-                      <button
-                        type="button"
-                        class="px-btn-brand"
-                        onClick={() => setTodoStatus(t.id, "done")}
-                      >
-                        ✓ DONE
-                      </button>
-                      <button
-                        type="button"
-                        class="px-mini-btn"
-                        onClick={() => setTodoStatus(t.id, "skipped")}
-                      >
-                        Skip
-                      </button>
+                      {!isDone && (
+                        <button
+                          type="button"
+                          class="px-mini-btn"
+                          onClick={() => setTodoStatus(t.id, "skipped")}
+                          title="Skip task"
+                        >
+                          Skip
+                        </button>
+                      )}
                       <button
                         type="button"
                         class="px-del-btn"
-                        style={{ marginLeft: "auto" }}
+                        title="Delete task"
                         onClick={() => deleteTodo(t.id)}
                       >
                         ✕
@@ -1911,27 +2382,59 @@ function AccomplishmentTrackerView({
                     </div>
                   </div>
                 );
-              })
-            )}
-          </div>
+              })}
+            </div>
+          )}
         </section>
 
-        {/* Column 2: Uncommitted AI Sessions */}
-        <section class="px-panel">
+        {/* SECONDARY: AI TRIAGE INBOX (CODE EDITS WITHOUT COMMIT) */}
+        <aside class="px-panel">
           <div class="px-panel-header">
-            <span class="px-panel-title">AI SESSIONS WITHOUT COMMIT (14D)</span>
-            <span class="px-count-pill">{wipSessions.length}</span>
+            <span class="px-panel-title">AI TRIAGE INBOX</span>
+            <span class="px-count-pill">{triageSessions.length}</span>
           </div>
 
-          <div class="px-todo-list">
-            {wipSessions.length === 0 ? (
-              <span class="px-hint">
-                All recent sessions have a linked commit or were marked as
-                Shipped.
-              </span>
-            ) : (
-              wipSessions.slice(0, 20).map((s) => {
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              minHeight: "33px",
+              marginBottom: "14px",
+            }}
+          >
+            <span class="px-hint">
+              {showZeroEditChats
+                ? "All uncommitted sessions (14d)"
+                : "Code edits without commit (14d)"}
+            </span>
+            {hiddenZeroEditCount > 0 && (
+              <button
+                type="button"
+                class={`px-mini-btn ${showZeroEditChats ? "active" : ""}`}
+                onClick={() => setShowZeroEditChats(!showZeroEditChats)}
+                title="Toggle sessions that did not edit any files"
+              >
+                {showZeroEditChats
+                  ? "Hide chat-only"
+                  : `+${hiddenZeroEditCount} chat-only`}
+              </button>
+            )}
+          </div>
+
+          {triageSessions.length === 0 ? (
+            <div class="px-empty-box">
+              <strong>INBOX CLEAN ✓</strong>
+              {hiddenZeroEditCount > 0
+                ? `No uncommitted code sessions. ${hiddenZeroEditCount} chat-only session(s) auto-filtered.`
+                : "No uncommitted AI work waiting for triage."}
+            </div>
+          ) : (
+            <div class="px-todo-list">
+              {triageSessions.slice(0, 15).map((s) => {
                 const h = harnessMeta(s.agent);
+                const touched = sessionTouchedCode(s);
                 return (
                   <div key={s.id} class="px-board-card">
                     <div class="px-todo-meta" style={{ marginTop: 0 }}>
@@ -1946,94 +2449,59 @@ function AccomplishmentTrackerView({
                       <span
                         style={{ marginLeft: "auto", cursor: "pointer" }}
                         onClick={() => onJumpToDay(s.endedDate)}
+                        title="Open in Journal"
                       >
-                        {s.endedDate}
+                        {fmtShortDay(s.endedDate)}
                       </span>
                     </div>
+
                     <div class="px-todo-text">{s.title}</div>
+
+                    <div class="px-todo-meta" style={{ marginTop: 0 }}>
+                      {touched ? (
+                        <span>
+                          {s.additions + s.deletions > 0
+                            ? `+${s.additions} / −${s.deletions} · `
+                            : ""}
+                          {s.filesChanged} file{s.filesChanged === 1 ? "" : "s"}
+                        </span>
+                      ) : (
+                        <span>Chat only · 0 files edited</span>
+                      )}
+                    </div>
+
                     <div class="px-board-actions">
                       <button
                         type="button"
-                        class="px-mini-btn"
-                        onClick={() => markSessionShipped(s.id)}
+                        class="px-btn-brand"
+                        onClick={() => promoteSessionToTodo(s)}
                       >
-                        ✓ Mark Shipped
+                        + TRACK TASK
                       </button>
                       <button
                         type="button"
                         class="px-mini-btn"
-                        onClick={() => promoteSessionToTodo(s)}
+                        onClick={() => setSessionDelivery(s.id, "shipped")}
+                        title="Mark as already done/shipped"
                       >
-                        + Turn into Task
+                        ✓ Shipped
+                      </button>
+                      <button
+                        type="button"
+                        class="px-del-btn"
+                        style={{ marginLeft: "auto" }}
+                        onClick={() => setSessionDelivery(s.id, "ignored")}
+                        title="Not a task — dismiss permanently"
+                      >
+                        Ignore ✕
                       </button>
                     </div>
                   </div>
                 );
-              })
-            )}
-          </div>
-        </section>
-
-        {/* Column 3: Completed & Shipped */}
-        <section class="px-panel">
-          <div class="px-panel-header">
-            <span class="px-panel-title">COMPLETED &amp; SHIPPED</span>
-            <span class="px-count-pill ok">
-              {doneTodos.length + recentShippedSessions.length}
-            </span>
-          </div>
-
-          <div class="px-todo-list">
-            {doneTodos.slice(0, 12).map((t) => (
-              <div key={t.id} class="px-todo-item done">
-                <div
-                  class="px-todo-left"
-                  onClick={() => setTodoStatus(t.id, "pending")}
-                  title="Reopen task"
-                >
-                  <button type="button" class="px-checkbox">
-                    ✓
-                  </button>
-                  <div>
-                    <div class="px-todo-text">{t.title}</div>
-                    <div class="px-todo-meta">
-                      {t.projectName && (
-                        <span class="px-proj-tag">{t.projectName}</span>
-                      )}
-                      <span>{t.day}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
-
-            {recentShippedSessions.map((s) => {
-              const h = harnessMeta(s.agent);
-              return (
-                <div
-                  key={s.id}
-                  class="px-board-card"
-                  style={{ opacity: 0.86 }}
-                >
-                  <div class="px-todo-meta" style={{ marginTop: 0 }}>
-                    <span class="px-proj-tag">{s.projectName}</span>
-                    <span class={`px-harness-tag ${h.css}`}>
-                      <AgentPixelIcon agent={h.key} />
-                      <span>{h.short}</span>
-                    </span>
-                    <span style={{ marginLeft: "auto" }}>
-                      {s.commits.length > 0
-                        ? `${s.commits.length} commit(s)`
-                        : "Shipped"}{" "}
-                      · {s.endedDate}
-                    </span>
-                  </div>
-                  <div class="px-todo-text">{s.title}</div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+              })}
+            </div>
+          )}
+        </aside>
       </div>
     </div>
   );
@@ -2047,17 +2515,55 @@ function ProjectsAndHarnessesView({
   projects,
   standaloneCommits,
   todos,
+  hiddenProjects,
+  onSetProjectHidden,
+  onWorkspacesChanged,
   onSelectProject,
 }: {
   sessions: Session[];
   projects: ProjectInfo[];
   standaloneCommits: Commit[];
   todos: TodoItem[];
+  hiddenProjects: string[];
+  onSetProjectHidden: (projectName: string, hidden: boolean) => void;
+  onWorkspacesChanged: () => void;
   onSelectProject: (p: string) => void;
 }): JSX.Element {
   const [healthFilter, setHealthFilter] = useState<
-    "all" | "active" | "wip" | "dormant"
+    "all" | "active" | "wip" | "dormant" | "hidden"
   >("all");
+  const [repoSearch, setRepoSearch] = useState("");
+  const [confirmingHide, setConfirmingHide] = useState<string | null>(null);
+  const [showAddDrawer, setShowAddDrawer] = useState(false);
+  const [newFolderPath, setNewFolderPath] = useState("");
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [addFolderMsg, setAddFolderMsg] = useState("");
+
+  const hiddenSet = new Set(hiddenProjects.map((p) => p.toLowerCase()));
+  const visibleSessionsForStats = sessions.filter(
+    (s) => !hiddenSet.has(s.projectName.toLowerCase())
+  );
+
+  async function handleAddFolder(e: Event) {
+    e.preventDefault();
+    const trimmed = newFolderPath.trim();
+    if (!trimmed || addingFolder) return;
+    setAddingFolder(true);
+    setAddFolderMsg("");
+    try {
+      const current = await invoke<string[]>("get_workspace_roots");
+      const next = current.includes(trimmed) ? current : [...current, trimmed];
+      await invoke<string[]>("set_workspace_roots", { roots: next });
+      setNewFolderPath("");
+      setAddFolderMsg("✓ Workspace folder added & scanned");
+      onWorkspacesChanged();
+      setTimeout(() => setAddFolderMsg(""), 2500);
+    } catch (err) {
+      setAddFolderMsg(`✗ ${err}`);
+    } finally {
+      setAddingFolder(false);
+    }
+  }
 
   const harnesses: ("opencode" | "claude-code" | "pi" | "agy")[] = [
     "opencode",
@@ -2067,7 +2573,9 @@ function ProjectsAndHarnessesView({
   ];
 
   const harnessStats = harnesses.map((hk) => {
-    const list = sessions.filter((s) => normalizeHarness(s.agent) === hk);
+    const list = visibleSessionsForStats.filter(
+      (s) => normalizeHarness(s.agent) === hk
+    );
     const tokens = list.reduce(
       (acc, s) => acc + s.tokensInput + s.tokensOutput,
       0
@@ -2088,7 +2596,7 @@ function ProjectsAndHarnessesView({
     };
   });
 
-  const totalSess = Math.max(1, sessions.length);
+  const totalSess = Math.max(1, visibleSessionsForStats.length);
 
   const map: Record<
     string,
@@ -2172,37 +2680,118 @@ function ProjectsAndHarnessesView({
         : daysSince <= 10
         ? "active"
         : "dormant";
-      return { ...p, health };
+      const isHidden = hiddenSet.has(p.name.toLowerCase());
+      return { ...p, health, isHidden };
     })
     .sort((a, b) => b.lastActiveMs - a.lastActiveMs);
 
-  const visibleProjects = enrichedProjects.filter(
-    (p) => healthFilter === "all" || p.health === healthFilter
+  const nonHiddenProjects = enrichedProjects.filter((p) => !p.isHidden);
+  const hiddenList = enrichedProjects.filter((p) => p.isHidden);
+
+  const repoQ = repoSearch.trim().toLowerCase();
+  const visibleProjects = (
+    healthFilter === "hidden"
+      ? hiddenList
+      : nonHiddenProjects.filter(
+          (p) => healthFilter === "all" || p.health === healthFilter
+        )
+  ).filter(
+    (p) =>
+      !repoQ ||
+      p.name.toLowerCase().includes(repoQ) ||
+      p.path.toLowerCase().includes(repoQ)
   );
 
   const counts = {
-    all: enrichedProjects.length,
-    active: enrichedProjects.filter((p) => p.health === "active").length,
-    wip: enrichedProjects.filter((p) => p.health === "wip").length,
-    dormant: enrichedProjects.filter((p) => p.health === "dormant").length,
+    all: nonHiddenProjects.length,
+    active: nonHiddenProjects.filter((p) => p.health === "active").length,
+    wip: nonHiddenProjects.filter((p) => p.health === "wip").length,
+    dormant: nonHiddenProjects.filter((p) => p.health === "dormant").length,
+    hidden: hiddenList.length,
   };
 
   return (
     <div class="px-view">
       <header class="px-header-bar">
         <div>
-          <h1 class="px-page-title">Projects &amp; Repos</h1>
+          <h1 class="px-page-title">Projects</h1>
           <p class="px-page-sub">
-            Cross-agent telemetry from all 4 harnesses (OpenCode · Claude Code · Pi · AGY)
-            and active vs dormant repository radar
+            Repositories and activity across your 4 coding agents
           </p>
         </div>
+
+        <div class="px-board-actions">
+          <button
+            type="button"
+            class={`px-btn-brand ${showAddDrawer ? "active" : ""}`}
+            onClick={() => setShowAddDrawer(!showAddDrawer)}
+          >
+            {showAddDrawer ? "CLOSE" : "+ ADD PROJECT"}
+          </button>
+        </div>
       </header>
+
+      {showAddDrawer && (
+        <section class="px-panel">
+          <div class="px-panel-header">
+            <span class="px-panel-title">ADD OR RESTORE PROJECT</span>
+            <span class="px-hint">
+              Scan a new folder or restore previously hidden projects
+            </span>
+          </div>
+
+          <form class="px-add-row" onSubmit={handleAddFolder}>
+            <input
+              type="text"
+              class="px-add-input"
+              placeholder="Paste a repository or workspace folder path (e.g. C:\Users\andre\Documents\Projects)"
+              value={newFolderPath}
+              onInput={(e) =>
+                setNewFolderPath((e.target as HTMLInputElement).value)
+              }
+            />
+            <button
+              type="submit"
+              class="px-btn-brand"
+              disabled={addingFolder}
+            >
+              {addingFolder ? "SCANNING..." : "+ ADD FOLDER"}
+            </button>
+          </form>
+          {addFolderMsg && (
+            <div class="px-hint" style={{ marginTop: "6px" }}>
+              {addFolderMsg}
+            </div>
+          )}
+
+          {hiddenList.length > 0 && (
+            <div style={{ marginTop: "12px" }}>
+              <div class="px-micro-heading" style={{ marginBottom: "6px" }}>
+                <span>HIDDEN PROJECTS ({hiddenList.length}) — CLICK TO RESTORE</span>
+              </div>
+              <div class="px-filter-pills">
+                {hiddenList.map((hp) => (
+                  <button
+                    key={hp.name}
+                    type="button"
+                    class="px-pill-btn"
+                    onClick={() => onSetProjectHidden(hp.name, false)}
+                  >
+                    <span>+ {hp.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <section class="px-panel">
         <div class="px-panel-header">
           <span class="px-panel-title">DISTRIBUTION BY HARNESS</span>
-          <span class="px-count-pill">{sessions.length} SESSIONS</span>
+          <span class="px-count-pill">
+            {visibleSessionsForStats.length} SESSIONS
+          </span>
         </div>
 
         <div class="px-share-bar">
@@ -2257,109 +2846,423 @@ function ProjectsAndHarnessesView({
         </div>
       </section>
 
-      <div class="px-filter-pills">
-        <button
-          class={`px-pill-btn ${healthFilter === "all" ? "active" : ""}`}
-          onClick={() => setHealthFilter("all")}
-        >
-          All ({counts.all})
-        </button>
-        <button
-          class={`px-pill-btn ${healthFilter === "active" ? "active" : ""}`}
-          onClick={() => setHealthFilter("active")}
-        >
-          ● Active ({counts.active})
-        </button>
-        <button
-          class={`px-pill-btn ${healthFilter === "wip" ? "active" : ""}`}
-          onClick={() => setHealthFilter("wip")}
-        >
-          ⏳ WIP Without Commit ({counts.wip})
-        </button>
-        <button
-          class={`px-pill-btn ${healthFilter === "dormant" ? "active" : ""}`}
-          onClick={() => setHealthFilter("dormant")}
-        >
-          ○ Dormant ({counts.dormant})
-        </button>
-      </div>
-
-      <div class="px-repos-grid">
-        {visibleProjects.map((info) => (
-          <div
-            key={info.name}
-            class={`px-repo-card ${info.health === "dormant" ? "dormant" : ""}`}
-            onClick={() => onSelectProject(info.name)}
+      <div class="px-filter-bar">
+        <div class="px-filter-pills">
+          <button
+            class={`px-pill-btn ${healthFilter === "all" ? "active" : ""}`}
+            onClick={() => setHealthFilter("all")}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: "8px",
-              }}
+            All ({counts.all})
+          </button>
+          <button
+            class={`px-pill-btn ${healthFilter === "active" ? "active" : ""}`}
+            onClick={() => setHealthFilter("active")}
+          >
+            ● Active ({counts.active})
+          </button>
+          <button
+            class={`px-pill-btn ${healthFilter === "wip" ? "active" : ""}`}
+            onClick={() => setHealthFilter("wip")}
+          >
+            ⏳ WIP ({counts.wip})
+          </button>
+          <button
+            class={`px-pill-btn ${healthFilter === "dormant" ? "active" : ""}`}
+            onClick={() => setHealthFilter("dormant")}
+          >
+            ○ Dormant ({counts.dormant})
+          </button>
+          {counts.hidden > 0 && (
+            <button
+              class={`px-pill-btn ${healthFilter === "hidden" ? "active" : ""}`}
+              onClick={() => setHealthFilter("hidden")}
             >
-              <strong style={{ fontSize: "14px" }}>{info.name}</strong>
-              <span
-                class={`px-count-pill ${
-                  info.health === "active"
-                    ? "ok"
-                    : info.health === "wip"
-                    ? "warn"
-                    : ""
-                }`}
-              >
-                {info.health === "active"
-                  ? "ACTIVE"
-                  : info.health === "wip"
-                  ? "WIP"
-                  : "DORMANT"}
-              </span>
-            </div>
+              Hidden ({counts.hidden})
+            </button>
+          )}
+        </div>
 
-            <p class="px-repo-path">{info.path}</p>
-
-            <div class="px-sess-badges">
-              {Array.from(info.harnesses).map((hk) => {
-                const hm = harnessMeta(hk);
-                return (
-                  <span key={hk} class={`px-harness-tag ${hm.css}`}>
-                    <AgentPixelIcon agent={hm.key} />
-                    <span>{hm.short}</span>
-                  </span>
-                );
-              })}
-              {info.harnesses.size === 0 && (
-                <span class="px-hint">Git only (no AI sessions)</span>
-              )}
-              {info.pendingTasks > 0 && (
-                <span class="px-prio-tag">{info.pendingTasks} PENDING</span>
-              )}
-            </div>
-
-            <div class="px-repo-foot">
-              <span>
-                {info.sessions.length} sessions · {info.totalCommits} commits
-              </span>
-              <span>{fmtRelative(info.lastActiveMs)}</span>
-            </div>
-          </div>
-        ))}
+        <div class="px-search-wrap">
+          <input
+            type="text"
+            class="px-search-input"
+            style={{ width: "220px" }}
+            placeholder="Filter projects..."
+            value={repoSearch}
+            onInput={(e) =>
+              setRepoSearch((e.target as HTMLInputElement).value)
+            }
+          />
+          {repoSearch && (
+            <button
+              type="button"
+              class="px-search-clear"
+              onClick={() => setRepoSearch("")}
+              title="Clear"
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
+
+      <section class="px-panel px-repos-panel">
+        <div class="px-repos-head">
+          <span>PROJECT</span>
+          <span>STATUS</span>
+          <span>AGENTS</span>
+          <span class="px-col-right">ACTIVITY</span>
+          <span class="px-col-right">LAST ACTIVE</span>
+          <span class="px-col-right">ACTION</span>
+        </div>
+
+        {visibleProjects.length === 0 ? (
+          <div class="px-empty-box" style={{ margin: "12px" }}>
+            <strong>NO PROJECTS FOUND</strong>
+            Try switching filters or clearing your search query.
+          </div>
+        ) : (
+          <div class="px-repos-list">
+            {visibleProjects.map((info) => (
+              <div
+                key={info.name}
+                class={`px-repo-row ${
+                  info.health === "dormant" ? "dormant" : ""
+                }`}
+                onClick={() => !info.isHidden && onSelectProject(info.name)}
+              >
+                <div class="px-repo-col-main">
+                  <div class="px-repo-name-line">
+                    <strong class="px-repo-row-name">{info.name}</strong>
+                    {info.pendingTasks > 0 && (
+                      <span class="px-prio-tag">
+                        {info.pendingTasks} PENDING
+                      </span>
+                    )}
+                  </div>
+                  <span class="px-repo-path" title={info.path}>
+                    {info.path}
+                  </span>
+                </div>
+
+                <div class="px-repo-col-status">
+                  <span
+                    class={`px-count-pill ${
+                      info.health === "active"
+                        ? "ok"
+                        : info.health === "wip"
+                        ? "warn"
+                        : ""
+                    }`}
+                  >
+                    {info.health === "active"
+                      ? "ACTIVE"
+                      : info.health === "wip"
+                      ? "WIP"
+                      : "DORMANT"}
+                  </span>
+                </div>
+
+                <div class="px-repo-col-agents">
+                  {Array.from(info.harnesses).map((hk) => {
+                    const hm = harnessMeta(hk);
+                    return (
+                      <span key={hk} class={`px-harness-tag ${hm.css}`}>
+                        <AgentPixelIcon agent={hm.key} />
+                        <span>{hm.short}</span>
+                      </span>
+                    );
+                  })}
+                  {info.harnesses.size === 0 && (
+                    <span class="px-hint">Git only</span>
+                  )}
+                </div>
+
+                <div class="px-repo-col-num">
+                  {info.sessions.length} sess · {info.totalCommits} commits
+                </div>
+
+                <div class="px-repo-col-num">
+                  {fmtRelative(info.lastActiveMs)}
+                </div>
+
+                <div class="px-repo-col-act">
+                  {!info.isHidden ? (
+                    confirmingHide === info.name ? (
+                      <>
+                        <button
+                          type="button"
+                          class="px-status-btn blocked active"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmingHide(null);
+                            onSetProjectHidden(info.name, true);
+                          }}
+                        >
+                          YES
+                        </button>
+                        <button
+                          type="button"
+                          class="px-mini-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmingHide(null);
+                          }}
+                        >
+                          No
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        class="px-repo-hide-btn"
+                        title={`Hide ${info.name} from Projects & Journal`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmingHide(info.name);
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      class="px-btn-brand"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetProjectHidden(info.name, false);
+                        if (counts.hidden <= 1) setHealthFilter("all");
+                      }}
+                    >
+                      + RESTORE
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
 
 // ============================================================================
-// Tab 4: ReportsStudio ("Standup & Reports")
+// Tab 4: ReportsStudio (Standup · Detailed Log · Full Detailed Deep Analysis)
 // ============================================================================
+type ReportLang = "en" | "pt-br";
+type ReportTone = "direct" | "executive" | "technical";
+
+const REPORT_TONES: { id: ReportTone; label: string; guidance: string }[] = [
+  {
+    id: "direct",
+    label: "Direct",
+    guidance:
+      "Write in clear, direct prose explaining concretely what was built, changed and fixed without fluff.",
+  },
+  {
+    id: "executive",
+    label: "Executive",
+    guidance:
+      "Audience: engineering manager / stakeholders. Focus on outcomes, product impact and blockers; skip low-level code details.",
+  },
+  {
+    id: "technical",
+    label: "Technical",
+    guidance:
+      "Audience: senior engineers. Include concrete architectural decisions, modules touched, refactors and bug root causes.",
+  },
+];
+
+function renderInlineMarkdown(text: string): (string | JSX.Element)[] {
+  const parts: (string | JSX.Element)[] = [];
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|_[^_]+_)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(
+        <code key={key++} class="px-md-code">
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith("_") && token.endsWith("_")) {
+      parts.push(
+        <em key={key++} class="px-md-em">
+          {token.slice(1, -1)}
+        </em>
+      );
+    }
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function MarkdownPreview({ content }: { content: string }): JSX.Element {
+  const lines = content.split(/\r?\n/);
+  return (
+    <div class="px-md-view">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} class="px-md-spacer" />;
+        if (trimmed === "---" || trimmed === "***") {
+          return <hr key={idx} class="px-md-hr" />;
+        }
+        if (trimmed.startsWith("# ")) {
+          return (
+            <h2 key={idx} class="px-md-h1">
+              {renderInlineMarkdown(trimmed.slice(2))}
+            </h2>
+          );
+        }
+        if (trimmed.startsWith("## ")) {
+          return (
+            <h3 key={idx} class="px-md-h2">
+              {renderInlineMarkdown(trimmed.slice(3))}
+            </h3>
+          );
+        }
+        if (trimmed.startsWith("### ")) {
+          return (
+            <h4 key={idx} class="px-md-h3">
+              {renderInlineMarkdown(trimmed.slice(4))}
+            </h4>
+          );
+        }
+        const bulletMatch = line.match(/^(\s*)[-*]\s+(.*)$/);
+        if (bulletMatch) {
+          const nested = bulletMatch[1].length >= 2;
+          let body = bulletMatch[2];
+          let checkState: "done" | "pending" | null = null;
+          if (body.startsWith("[x] ") || body.startsWith("[X] ")) {
+            checkState = "done";
+            body = body.slice(4);
+          } else if (body.startsWith("[ ] ")) {
+            checkState = "pending";
+            body = body.slice(4);
+          }
+          return (
+            <div key={idx} class={`px-md-li ${nested ? "nested" : ""}`}>
+              <span
+                class={`px-md-bullet ${
+                  checkState === "done"
+                    ? "done"
+                    : checkState === "pending"
+                    ? "pending"
+                    : ""
+                }`}
+              >
+                {checkState === "done"
+                  ? "✓"
+                  : checkState === "pending"
+                  ? "☐"
+                  : nested
+                  ? "◦"
+                  : "•"}
+              </span>
+              <span class="px-md-li-text">{renderInlineMarkdown(body)}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={idx} class="px-md-p">
+            {renderInlineMarkdown(trimmed)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+const REPORTS_STORAGE_KEY = "breadcrumbs-reports-state";
+
+interface PersistedReportsState {
+  range: RangeId;
+  format: ReportFormat;
+  reportLang: ReportLang;
+  reportTone: ReportTone;
+  aiInstructions: string;
+  drafts: Record<string, { content: string; isAiRefined: boolean }>;
+}
+
+function loadPersistedReports(): PersistedReportsState {
+  try {
+    const raw = localStorage.getItem(REPORTS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedReportsState>;
+      return {
+        range: parsed.range || "today",
+        format: parsed.format || "standup",
+        reportLang: parsed.reportLang === "pt-br" ? "pt-br" : "en",
+        reportTone:
+          parsed.reportTone === "executive" || parsed.reportTone === "technical"
+            ? parsed.reportTone
+            : "direct",
+        aiInstructions: parsed.aiInstructions || "",
+        drafts: parsed.drafts && typeof parsed.drafts === "object" ? parsed.drafts : {},
+      };
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return {
+    range: "today",
+    format: "standup",
+    reportLang: "en",
+    reportTone: "direct",
+    aiInstructions: "",
+    drafts: {},
+  };
+}
+
 function ReportsStudio(): JSX.Element {
-  const [range, setRange] = useState<RangeId>("today");
-  const [format, setFormat] = useState<ReportFormat>("standup");
-  const [report, setReport] = useState<string>("");
+  const initial = useRef<PersistedReportsState>(loadPersistedReports()).current;
+  const [range, setRange] = useState<RangeId>(initial.range);
+  const [format, setFormat] = useState<ReportFormat>(initial.format);
+  const [viewMode, setViewMode] = useState<"preview" | "raw">("preview");
+  const [baseReport, setBaseReport] = useState<string>("");
+  const [drafts, setDrafts] = useState<
+    Record<string, { content: string; isAiRefined: boolean }>
+  >(initial.drafts);
   const [copied, setCopied] = useState(false);
   const [enhancing, setEnhancing] = useState(false);
-  const [aiInstructions, setAiInstructions] = useState("");
+  const [aiError, setAiError] = useState<string>("");
+  const [reportLang, setReportLang] = useState<ReportLang>(initial.reportLang);
+  const [reportTone, setReportTone] = useState<ReportTone>(initial.reportTone);
+  const [aiInstructions, setAiInstructions] = useState(initial.aiInstructions);
+
+  const draftKey = `${range}:${format}`;
+  const activeDraft = drafts[draftKey];
+  const report = activeDraft ? activeDraft.content : baseReport;
+  const isAiRefined = Boolean(activeDraft?.isAiRefined);
+
+  useEffect(() => {
+    try {
+      const state: PersistedReportsState = {
+        range,
+        format,
+        reportLang,
+        reportTone,
+        aiInstructions,
+        drafts,
+      };
+      localStorage.setItem(REPORTS_STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore quota errors
+    }
+  }, [range, format, reportLang, reportTone, aiInstructions, drafts]);
 
   function boundsForRange(r: RangeId): {
     from: number;
@@ -2404,6 +3307,19 @@ function ReportsStudio(): JSX.Element {
           title: `Weekly Recap — ${fmt(new Date(monday))} to ${fmt(now)}`,
         };
       }
+      case "lastWeek": {
+        const dow = (now.getDay() + 6) % 7;
+        const thisMonday = startOfToday - dow * 86_400_000;
+        const lastMonday = thisMonday - 7 * 86_400_000;
+        const lastSundayEnd = thisMonday - 1;
+        return {
+          from: lastMonday,
+          to: lastSundayEnd,
+          title: `Last Week Recap — ${fmt(new Date(lastMonday))} to ${fmt(
+            new Date(lastSundayEnd)
+          )}`,
+        };
+      }
       case "last7":
         return {
           from: startOfToday - 6 * 86_400_000,
@@ -2426,23 +3342,41 @@ function ReportsStudio(): JSX.Element {
 
   async function loadReport(r: RangeId, fmt: ReportFormat) {
     const b = boundsForRange(r);
+    setAiError("");
     try {
+      const baseFmt = fmt === "full_detailed" ? "detailed" : fmt;
       const md = await invoke<string>("generate_report", {
         fromMs: b.from,
         toMs: b.to,
         title: b.title,
-        format: fmt,
+        format: baseFmt,
       });
-      setReport(md);
+      setBaseReport(md);
     } catch (e) {
       console.error(e);
-      setReport("Failed to generate report.");
+      setBaseReport("Failed to generate report.");
     }
   }
 
   useEffect(() => {
     loadReport(range, format);
   }, [range, format]);
+
+  function updateReportDraft(content: string, refined = isAiRefined) {
+    setDrafts((prev) => ({
+      ...prev,
+      [draftKey]: { content, isAiRefined: refined },
+    }));
+  }
+
+  function resetCurrentDraft() {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[draftKey];
+      return next;
+    });
+    loadReport(range, format);
+  }
 
   async function copyMarkdown() {
     try {
@@ -2454,9 +3388,25 @@ function ReportsStudio(): JSX.Element {
     }
   }
 
+  function buildFinalInstructions(): string {
+    const parts: string[] = [];
+    if (reportLang === "pt-br") {
+      parts.push("Write the entire report in natural Brazilian Portuguese (PT-BR).");
+    } else {
+      parts.push("Write the entire report in clear, natural English.");
+    }
+    const toneObj = REPORT_TONES.find((t) => t.id === reportTone);
+    if (toneObj) parts.push(toneObj.guidance);
+    const custom = aiInstructions.trim();
+    if (custom) parts.push(custom);
+    return parts.join(" ");
+  }
+
   async function enhance() {
     if (enhancing) return;
     setEnhancing(true);
+    setAiError("");
+    const targetKey = draftKey;
     try {
       const b = boundsForRange(range);
       const enhancedMd = await invoke<string>("enhance_report", {
@@ -2464,25 +3414,33 @@ function ReportsStudio(): JSX.Element {
         toMs: b.to,
         title: b.title,
         format,
-        instructions: aiInstructions.trim() || null,
+        instructions: buildFinalInstructions(),
       });
-      if (enhancedMd) setReport(enhancedMd);
+      if (enhancedMd) {
+        setDrafts((prev) => ({
+          ...prev,
+          [targetKey]: { content: enhancedMd, isAiRefined: true },
+        }));
+      }
     } catch (e) {
       console.error(e);
-      alert(String(e));
+      setAiError(String(e));
     } finally {
       setEnhancing(false);
     }
   }
 
+  const wordCount = report.trim() ? report.trim().split(/\s+/).length : 0;
+  const isModified = Boolean(activeDraft);
+  const isFullDetailed = format === "full_detailed";
+
   return (
     <div class="px-view">
       <header class="px-header-bar">
         <div>
-          <h1 class="px-page-title">Standup &amp; Reports</h1>
+          <h1 class="px-page-title">Reports</h1>
           <p class="px-page-sub">
-            Deterministic Done vs Pending summary ready for daily standups, Slack or
-            weekly closeouts
+            Daily standups, weekly recaps and AI summaries
           </p>
         </div>
       </header>
@@ -2508,6 +3466,12 @@ function ReportsStudio(): JSX.Element {
             This Week
           </button>
           <button
+            class={`px-pill-btn ${range === "lastWeek" ? "active" : ""}`}
+            onClick={() => setRange("lastWeek")}
+          >
+            Last Week
+          </button>
+          <button
             class={`px-pill-btn ${range === "last7" ? "active" : ""}`}
             onClick={() => setRange("last7")}
           >
@@ -2526,54 +3490,204 @@ function ReportsStudio(): JSX.Element {
             class={`px-key-btn ${format === "standup" ? "active" : ""}`}
             onClick={() => setFormat("standup")}
           >
-            ⚡ Standup (Done / Pending)
+            Standup
           </button>
           <button
             class={`px-key-btn ${format === "detailed" ? "active" : ""}`}
             onClick={() => setFormat("detailed")}
           >
-            📄 Detailed Log
+            Detailed Log
+          </button>
+          <button
+            class={`px-key-btn ${format === "full_detailed" ? "active" : ""}`}
+            onClick={() => setFormat("full_detailed")}
+            title="Analyzes actual Git commit diffs and writes a direct narrative per project"
+          >
+            ✦ Full Detailed
           </button>
         </div>
       </div>
 
-      <div class="px-report-preview">
-        <pre class="px-report-pre">{report}</pre>
-      </div>
+      {/* 2-Column Reports Studio: Left = Preview/Edit, Right = AI Options */}
+      <div class="px-reports-layout">
+        {/* LEFT: REPORT PREVIEW / EDIT */}
+        <section class="px-panel px-report-main-panel">
+          <div class="px-panel-header">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span class="px-panel-title">
+                {isFullDetailed ? "FULL DETAILED REPORT" : "REPORT"}
+              </span>
+              {isAiRefined && (
+                <span class="px-count-pill ok">✦ AI GENERATED</span>
+              )}
+              <span class="px-hint">{wordCount} words</span>
+            </div>
 
-      <div class="px-ai-context">
-        <label class="px-label" for="ai-instructions">
-          AI CONTEXT (OPTIONAL)
-        </label>
-        <textarea
-          id="ai-instructions"
-          class="px-textarea"
-          rows={2}
-          placeholder="e.g. Audience: engineering manager. Emphasize the Windows release and the auth fix. Keep it under 120 words."
-          value={aiInstructions}
-          onInput={(e) =>
-            setAiInstructions((e.target as HTMLTextAreaElement).value)
-          }
-        />
-        <span class="px-hint">
-          Tell the AI who the message is for, what to emphasize and how long it
-          should be. It will use the report and the structured session evidence
-          as facts.
-        </span>
-      </div>
+            <div class="px-board-actions">
+              <button
+                type="button"
+                class={`px-key-btn ${viewMode === "preview" ? "active" : ""}`}
+                onClick={() => setViewMode("preview")}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                class={`px-key-btn ${viewMode === "raw" ? "active" : ""}`}
+                onClick={() => setViewMode("raw")}
+              >
+                Edit
+              </button>
+              {isModified && (
+                <button
+                  type="button"
+                  class="px-key-btn"
+                  onClick={resetCurrentDraft}
+                  title="Discard saved draft and reload base log"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                class="px-btn-brand"
+                onClick={copyMarkdown}
+              >
+                {copied ? "COPIED ✓" : "COPY"}
+              </button>
+            </div>
+          </div>
 
-      <div class="px-board-actions">
-        <button
-          type="button"
-          class="px-btn-brand"
-          onClick={enhance}
-          disabled={enhancing}
-        >
-          {enhancing ? "SYNTHESIZING WITH AI..." : "✦ REFINE WITH AI"}
-        </button>
-        <button type="button" class="px-key-btn" onClick={copyMarkdown}>
-          {copied ? "COPIED ✓" : "COPY MARKDOWN"}
-        </button>
+          {isFullDetailed && !isAiRefined && (
+            <div class="px-deep-banner">
+              <div>
+                <strong>DEEP CODE &amp; COMMIT ANALYSIS</strong>
+                <span>
+                  Inspects actual Git commit diffs, file changes and sessions to
+                  write a direct narrative of everything built in each project.
+                </span>
+              </div>
+              <button
+                type="button"
+                class="px-btn-brand"
+                onClick={enhance}
+                disabled={enhancing}
+              >
+                {enhancing ? "ANALYZING COMMITS..." : "✦ GENERATE NOW"}
+              </button>
+            </div>
+          )}
+
+          <div class="px-report-body">
+            {viewMode === "preview" ? (
+              <MarkdownPreview content={report} />
+            ) : (
+              <textarea
+                class="px-report-editor"
+                value={report}
+                onInput={(e) =>
+                  updateReportDraft((e.target as HTMLTextAreaElement).value)
+                }
+              />
+            )}
+          </div>
+        </section>
+
+        {/* RIGHT: AI OPTIONS */}
+        <aside class="px-panel px-report-ai-panel">
+          <div class="px-panel-header">
+            <span class="px-panel-title">AI OPTIONS</span>
+            {aiInstructions && (
+              <button
+                type="button"
+                class="px-mini-btn"
+                onClick={() => setAiInstructions("")}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div class="px-ai-studio-body">
+            <div>
+              <div class="px-micro-heading" style={{ marginBottom: "7px" }}>
+                <span>LANGUAGE</span>
+              </div>
+              <div class="px-preset-grid">
+                <button
+                  type="button"
+                  class={`px-key-btn ${reportLang === "en" ? "active" : ""}`}
+                  onClick={() => setReportLang("en")}
+                >
+                  English
+                </button>
+                <button
+                  type="button"
+                  class={`px-key-btn ${reportLang === "pt-br" ? "active" : ""}`}
+                  onClick={() => setReportLang("pt-br")}
+                >
+                  Português (BR)
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="px-micro-heading" style={{ marginBottom: "7px" }}>
+                <span>TONE</span>
+              </div>
+              <div class="px-tone-grid">
+                {REPORT_TONES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    class={`px-key-btn ${reportTone === t.id ? "active" : ""}`}
+                    onClick={() => setReportTone(t.id)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div class="px-field">
+              <label class="px-label" for="ai-instructions">
+                EXTRA CONTEXT (OPTIONAL)
+              </label>
+              <textarea
+                id="ai-instructions"
+                class="px-textarea"
+                style={{ minHeight: "105px" }}
+                placeholder="e.g. Emphasize the Windows release and the auth migration. Keep it concise."
+                value={aiInstructions}
+                onInput={(e) =>
+                  setAiInstructions((e.target as HTMLTextAreaElement).value)
+                }
+              />
+              <span class="px-hint">
+                {isFullDetailed
+                  ? "Includes Git commit diffs + file stats + sessions as facts."
+                  : "Uses the deterministic report + session evidence as facts."}
+              </span>
+            </div>
+
+            {aiError && <div class="px-ai-error">{aiError}</div>}
+
+            <button
+              type="button"
+              class="px-btn-brand px-refine-full-btn"
+              onClick={enhance}
+              disabled={enhancing}
+            >
+              {enhancing
+                ? isFullDetailed
+                  ? "ANALYZING GIT DIFFS..."
+                  : "REFINING WITH AI..."
+                : isFullDetailed
+                ? "✦ GENERATE FULL REPORT"
+                : "✦ REFINE WITH AI"}
+            </button>
+          </div>
+        </aside>
       </div>
     </div>
   );
@@ -2597,6 +3711,11 @@ function OpenBotView({
   const [status, setStatus] = useState<OpenBotStatus | null>(null);
   const [summary, setSummary] = useState<OpenBotSummary | null>(null);
   const [period, setPeriod] = useState<"7" | "30" | "all">("30");
+  const [chartMode, setChartMode] = useState<"tokens" | "non_cached" | "runs">(
+    "tokens"
+  );
+  const [agentSort, setAgentSort] = useState<"runs" | "tokens">("runs");
+  const [hoveredDay, setHoveredDay] = useState<OpenBotDay | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -2638,15 +3757,34 @@ function OpenBotView({
     summary && summary.routinesTotal > 0
       ? Math.round((summary.routinesSucceeded / summary.routinesTotal) * 100)
       : 0;
+  const cancelledRate =
+    summary && summary.routinesTotal > 0
+      ? Math.round((summary.routinesCancelled / summary.routinesTotal) * 100)
+      : 0;
+
+  const sortedAgents = summary
+    ? [...summary.byAgent].sort((a, b) =>
+        agentSort === "tokens"
+          ? obTotal(b) - obTotal(a)
+          : b.executions - a.executions
+      )
+    : [];
+  const maxAgentMetric = sortedAgents.length
+    ? Math.max(
+        1,
+        agentSort === "tokens"
+          ? obTotal(sortedAgents[0])
+          : sortedAgents[0].executions
+      )
+    : 1;
 
   return (
     <div class="px-view">
       <header class="px-header-bar">
         <div>
-          <h1 class="px-page-title">OpenBot — Automation Ledger</h1>
+          <h1 class="px-page-title">OpenBot</h1>
           <p class="px-page-sub">
-            Aggregated usage from your OpenBot agents. Bot sessions stay out of
-            the dev diary.
+            Automated agent usage and run history
           </p>
         </div>
         <div class="px-day-nav">
@@ -2704,14 +3842,31 @@ function OpenBotView({
             <div class="px-kpi-box">
               <span class="px-kpi-val">{summary.executions}</span>
               <span class="px-kpi-lbl">Executions</span>
+              <span class="px-ob-kpi-sub">
+                {summary.activeDays > 0
+                  ? `~${(summary.executions / summary.activeDays).toFixed(
+                      1
+                    )} / active day`
+                  : "0 active days"}
+              </span>
             </div>
             <div class="px-kpi-box">
               <span class="px-kpi-val">{summary.conversations}</span>
               <span class="px-kpi-lbl">Conversations</span>
+              <span class="px-ob-kpi-sub">
+                {summary.conversations > 0
+                  ? `~${(summary.executions / summary.conversations).toFixed(
+                      1
+                    )} exec / conv`
+                  : "No threads"}
+              </span>
             </div>
             <div class="px-kpi-box">
               <span class="px-kpi-val">{summary.agents}</span>
               <span class="px-kpi-lbl">Agents</span>
+              <span class="px-ob-kpi-sub">
+                Top: {summary.byAgent[0]?.name || "—"}
+              </span>
             </div>
             <div class="px-kpi-box">
               <span class="px-kpi-val">{fmtTok(totalTokens)}</span>
@@ -2733,41 +3888,123 @@ function OpenBotView({
 
           <section class="px-panel">
             <div class="px-panel-header">
-              <span class="px-panel-title">TOKEN USAGE BY DAY</span>
-              <span class="px-hint">
-                {summary.activeDays} active days · last activity{" "}
-                {fmtRelative(summary.lastActivityMs ?? 0)}
-              </span>
+              <div class="px-heatmap-title-row">
+                <span class="px-panel-title">
+                  {chartMode === "runs"
+                    ? "EXECUTIONS BY DAY"
+                    : chartMode === "non_cached"
+                    ? "NON-CACHED TOKENS BY DAY"
+                    : "TOKEN USAGE BY DAY"}
+                </span>
+                {hoveredDay ? (
+                  <span class="px-heat-hover-pill">
+                    {hoveredDay.day.slice(5).replace("-", "/")} ·{" "}
+                    {hoveredDay.executions} exec ·{" "}
+                    {fmtTok(hoveredDay.tokensUncachedInput)} in ·{" "}
+                    {fmtTok(hoveredDay.tokensCachedInput)} cached ·{" "}
+                    {fmtTok(hoveredDay.tokensOutput)} out
+                  </span>
+                ) : (
+                  <span class="px-hint">
+                    {summary.activeDays} active days · last activity{" "}
+                    {fmtRelative(summary.lastActivityMs ?? 0)}
+                  </span>
+                )}
+              </div>
+
+              <div class="px-board-actions">
+                <button
+                  type="button"
+                  class={`px-key-btn ${chartMode === "tokens" ? "active" : ""}`}
+                  onClick={() => setChartMode("tokens")}
+                >
+                  All Tokens
+                </button>
+                <button
+                  type="button"
+                  class={`px-key-btn ${
+                    chartMode === "non_cached" ? "active" : ""
+                  }`}
+                  onClick={() => setChartMode("non_cached")}
+                  title="Excludes cached input tokens so normal days stay readable"
+                >
+                  In + Out
+                </button>
+                <button
+                  type="button"
+                  class={`px-key-btn ${chartMode === "runs" ? "active" : ""}`}
+                  onClick={() => setChartMode("runs")}
+                >
+                  Runs
+                </button>
+              </div>
             </div>
-            <OpenBotChart days={summary.daily} />
+
+            <OpenBotChart
+              days={summary.daily}
+              mode={chartMode}
+              onHoverDay={setHoveredDay}
+            />
+
             <div class="px-ob-legend">
-              <span>
-                <i class="px-ob-dot input" /> Input
-              </span>
-              <span>
-                <i class="px-ob-dot cached" /> Cached
-              </span>
-              <span>
-                <i class="px-ob-dot output" /> Output
-              </span>
+              {chartMode === "runs" ? (
+                <span>
+                  <i class="px-ob-dot output" /> Executions
+                </span>
+              ) : (
+                <>
+                  <span>
+                    <i class="px-ob-dot input" /> Input
+                  </span>
+                  {chartMode === "tokens" && (
+                    <span>
+                      <i class="px-ob-dot cached" /> Cached
+                    </span>
+                  )}
+                  <span>
+                    <i class="px-ob-dot output" /> Output
+                  </span>
+                </>
+              )}
             </div>
           </section>
 
           <div class="px-ob-split">
             <section class="px-panel">
               <div class="px-panel-header">
-                <span class="px-panel-title">BY AGENT</span>
-                <span class="px-count-pill">{summary.agents} AGENTS</span>
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                  <span class="px-panel-title">BY AGENT</span>
+                  <span class="px-count-pill">{summary.agents} AGENTS</span>
+                </div>
+                <div class="px-board-actions">
+                  <button
+                    type="button"
+                    class={`px-key-btn ${agentSort === "runs" ? "active" : ""}`}
+                    onClick={() => setAgentSort("runs")}
+                  >
+                    By Runs
+                  </button>
+                  <button
+                    type="button"
+                    class={`px-key-btn ${
+                      agentSort === "tokens" ? "active" : ""
+                    }`}
+                    onClick={() => setAgentSort("tokens")}
+                  >
+                    By Tokens
+                  </button>
+                </div>
               </div>
-              {summary.byAgent.length === 0 ? (
+              {sortedAgents.length === 0 ? (
                 <span class="px-hint">No usage recorded in this period.</span>
               ) : (
                 <div class="px-ob-agent-list">
-                  {summary.byAgent.map((agent) => (
+                  {sortedAgents.map((agent) => (
                     <OpenBotAgentRow
                       key={agent.id}
                       agent={agent}
-                      maxExecutions={summary.byAgent[0].executions}
+                      metric={agentSort}
+                      maxVal={maxAgentMetric}
                     />
                   ))}
                 </div>
@@ -2782,13 +4019,17 @@ function OpenBotView({
                 </div>
                 <div class="px-ob-mini-grid">
                   <div>
-                    <span class="px-ob-mini-val">
+                    <span class="px-ob-mini-val ok">
                       {summary.routinesSucceeded}
                     </span>
                     <span class="px-ob-mini-lbl">SUCCEEDED</span>
                   </div>
                   <div>
-                    <span class="px-ob-mini-val">
+                    <span
+                      class={`px-ob-mini-val ${
+                        summary.routinesCancelled > 0 ? "danger" : ""
+                      }`}
+                    >
                       {summary.routinesCancelled}
                     </span>
                     <span class="px-ob-mini-lbl">CANCELLED</span>
@@ -2803,14 +4044,21 @@ function OpenBotView({
                     class="px-ob-fill ok"
                     style={{ width: `${routineRate}%` }}
                   />
+                  {cancelledRate > 0 && (
+                    <div
+                      class="px-ob-fill danger"
+                      style={{ width: `${cancelledRate}%` }}
+                    />
+                  )}
                 </div>
               </section>
 
-              <section class="px-panel">
+              <section class="px-panel px-ob-models-panel">
                 <div class="px-panel-header">
                   <span class="px-panel-title">BY MODEL</span>
                   <span class="px-count-pill">
-                    {summary.byModel.length} MODELS
+                    {summary.byModel.length}{" "}
+                    {summary.byModel.length === 1 ? "MODEL" : "MODELS"}
                   </span>
                 </div>
                 {summary.byModel.length === 0 ? (
@@ -2836,32 +4084,49 @@ function OpenBotView({
   );
 }
 
-function OpenBotChart({ days }: { days: OpenBotDay[] }) {
+function OpenBotChart({
+  days,
+  mode,
+  onHoverDay,
+}: {
+  days: OpenBotDay[];
+  mode: "tokens" | "non_cached" | "runs";
+  onHoverDay: (d: OpenBotDay | null) => void;
+}) {
   if (days.length === 0) {
     return <span class="px-hint">No daily activity.</span>;
   }
-  const max = Math.max(1, ...days.map((d) => obTotal(d)));
+  const valueFor = (d: OpenBotDay) =>
+    mode === "runs"
+      ? d.executions
+      : mode === "non_cached"
+      ? d.tokensUncachedInput + d.tokensOutput
+      : obTotal(d);
+
+  const max = Math.max(1, ...days.map(valueFor));
   const labelEvery = Math.max(1, Math.ceil(days.length / 10));
   return (
-    <div class="px-ob-chart-scroll">
+    <div
+      class="px-ob-chart-scroll"
+      onMouseLeave={() => onHoverDay(null)}
+    >
       <div class="px-ob-chart">
         {days.map((day, idx) => {
-          const total = obTotal(day);
-          const heightPct =
-            total > 0 ? Math.max(3, (total / max) * 100) : 1.5;
+          const val = valueFor(day);
+          const heightPct = val > 0 ? Math.max(3, (val / max) * 100) : 1.5;
           const showLabel = idx % labelEvery === 0 || idx === days.length - 1;
           return (
             <div
               class="px-ob-col"
               key={day.day}
-              title={`${day.day} · ${day.executions} executions · ${fmtTok(
-                total
-              )} tokens`}
+              onMouseEnter={() => onHoverDay(day)}
             >
               <div class="px-ob-bar-area">
                 <div class="px-ob-bar" style={{ height: `${heightPct}%` }}>
-                  {total === 0 ? (
+                  {val === 0 ? (
                     <div class="px-ob-seg empty" />
+                  ) : mode === "runs" ? (
+                    <div class="px-ob-seg output" style={{ flexGrow: 1 }} />
                   ) : (
                     <>
                       {day.tokensUncachedInput > 0 && (
@@ -2870,7 +4135,7 @@ function OpenBotChart({ days }: { days: OpenBotDay[] }) {
                           style={{ flexGrow: day.tokensUncachedInput }}
                         />
                       )}
-                      {day.tokensCachedInput > 0 && (
+                      {mode === "tokens" && day.tokensCachedInput > 0 && (
                         <div
                           class="px-ob-seg cached"
                           style={{ flexGrow: day.tokensCachedInput }}
@@ -2899,15 +4164,15 @@ function OpenBotChart({ days }: { days: OpenBotDay[] }) {
 
 function OpenBotAgentRow({
   agent,
-  maxExecutions,
+  metric,
+  maxVal,
 }: {
   agent: OpenBotAgent;
-  maxExecutions: number;
+  metric: "runs" | "tokens";
+  maxVal: number;
 }) {
-  const pct =
-    maxExecutions > 0
-      ? Math.max(4, (agent.executions / maxExecutions) * 100)
-      : 0;
+  const val = metric === "tokens" ? obTotal(agent) : agent.executions;
+  const pct = maxVal > 0 ? Math.max(4, (val / maxVal) * 100) : 0;
   return (
     <div
       class="px-ob-agent-row"
@@ -2953,6 +4218,8 @@ function SettingsView({
   const [obRoots, setObRoots] = useState<string[]>([]);
   const [newObRoot, setNewObRoot] = useState<string>("");
   const [treatAcp, setTreatAcp] = useState<boolean>(false);
+  const [autostart, setAutostart] = useState<boolean>(false);
+  const [autostartBusy, setAutostartBusy] = useState<boolean>(false);
 
   useEffect(() => {
     invoke<AiSettings>("get_settings")
@@ -2963,6 +4230,9 @@ function SettingsView({
       .catch((e) => console.error(e));
     invoke<string[]>("get_workspace_roots")
       .then(setRoots)
+      .catch((e) => console.error(e));
+    invoke<boolean>("get_autostart_enabled")
+      .then(setAutostart)
       .catch((e) => console.error(e));
     invoke<OpenBotStatus>("get_openbot_status")
       .then((st) => {
@@ -3131,8 +4401,7 @@ function SettingsView({
         <div>
           <h1 class="px-page-title">Settings</h1>
           <p class="px-page-sub">
-            Color themes, connected harnesses, automation roots, Git
-            directories and AI inference
+            Themes, agents, workspaces and AI provider
           </p>
         </div>
       </header>
@@ -3173,6 +4442,50 @@ function SettingsView({
               </button>
             );
           })}
+        </div>
+      </section>
+
+      {/* 1B. SYSTEM & STARTUP */}
+      <section class="px-panel">
+        <div class="px-panel-header">
+          <span class="px-panel-title">SYSTEM &amp; STARTUP</span>
+          <span class="px-count-pill">
+            {isWindows ? "WINDOWS" : "MACOS / LINUX"}
+          </span>
+        </div>
+
+        <div class="px-agent-row">
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "13px" }}>
+              Launch Breadcrumbs at login
+            </div>
+            <span class="px-hint">
+              Starts minimized in the {isWindows ? "system tray" : "menu bar"}{" "}
+              when you log in.
+            </span>
+          </div>
+          <label class="px-check-toggle" style={{ flexShrink: 0 }}>
+            <input
+              type="checkbox"
+              checked={autostart}
+              disabled={autostartBusy}
+              onChange={async (e) => {
+                const next = (e.target as HTMLInputElement).checked;
+                setAutostartBusy(true);
+                try {
+                  const res = await invoke<boolean>("set_autostart_enabled", {
+                    enabled: next,
+                  });
+                  setAutostart(res);
+                } catch (err) {
+                  console.error(err);
+                } finally {
+                  setAutostartBusy(false);
+                }
+              }}
+            />
+            <span>{autostartBusy ? "SAVING..." : autostart ? "ON" : "OFF"}</span>
+          </label>
         </div>
       </section>
 

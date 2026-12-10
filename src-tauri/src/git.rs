@@ -275,6 +275,55 @@ fn log_recent(repo: &Path, limit: u32) -> Result<Vec<Commit>, String> {
     Ok(commits)
 }
 
+/// Returns commit body, file stat summary, and a bounded unified diff excerpt for AI deep analysis.
+pub fn commit_diff_summary(repo_path: &Path, hash: &str, max_chars: usize) -> Option<String> {
+    if !repo_path.is_dir() {
+        return None;
+    }
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-C",
+        &repo_path.to_string_lossy(),
+        "show",
+        "--stat",
+        "--patch",
+        "--unified=1",
+        "--no-color",
+        "--format=%B",
+        hash,
+        "--",
+        ".",
+        ":!*.lock",
+        ":!*lock.json",
+        ":!*.png",
+        ":!*.ico",
+        ":!*.icns",
+        ":!*.woff2",
+        ":!*.jpg",
+        ":!*.webp",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push_str("\n... [diff truncated]");
+        Some(s)
+    }
+}
+
 /// Commits for one project within a time window [from_ms, to_ms].
 pub fn in_window(
     diary: &Connection,

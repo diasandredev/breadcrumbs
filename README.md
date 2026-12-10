@@ -34,41 +34,44 @@ Everything is stored locally. Session capture is read-only, and AI report polish
 
 ## Highlights
 
-### Dev Diary
-- 52-week activity heatmap with day selection and navigation.
-- Day-grouped timeline of AI sessions, notes, and standalone commits.
+### Journal
+- 52-week activity heatmap with day and weekly (Mon–Sun) selection, keyboard/button navigation (`Today`, `Yesterday`, `This Week`, `Last Week`), and zero-shift hover readout.
+- Compact expandable timeline rows with progressive disclosure (`Expand all` / `Collapse all`) for AI sessions, notes, and standalone Git commits.
 - Search across session titles, projects, models, notes, and commit messages.
-- Filters by project and by harness: OpenCode, Claude Code, Pi, or AGY.
+- Filters by project and by coding agent: OpenCode, Claude Code, Pi, or AGY.
+- Responsive inline checklist that automatically collapses on narrower windows (with a quick toggle in the timeline header) so session titles stay legible.
 - Per-session metrics: model, agent, tokens, messages, duration, multi-day span, changed files, and line deltas.
 
-### Done vs Pending
-- Plan daily goals and carry unfinished tasks forward in one click.
-- Mark sessions as `Shipped`, `WIP`, or `Blocked`.
-- Surface recent AI sessions that have no linked Git commit.
-- Promote a session into a follow-up task.
-- Track a 14-day delivery balance across completed work and active work.
+### Tasks & AI Triage
+- Focused task list (`Pending`, `Done`, `All`) with per-project filtering, priority flags, and one-click rollover of unfinished tasks.
+- Optional **AI Triage Inbox** surfacing recent code-editing sessions that have no linked Git commit, auto-filtering 0-file chat-only sessions (with a toggle to inspect them).
+- Promote any session into a tracked task, mark it `Shipped`, or `Ignore` noise so it stays out of triage and standup reports.
 
-### Projects and Repositories
-- Cross-harness telemetry for all four supported agents.
-- Active, WIP, and dormant repository radar.
-- Per-project session counts, commit counts, token usage, and last activity.
-- Repositories discovered from configurable workspace roots, up to two levels deep.
+### Projects
+- Structured repository directory with quick search, status badges (`Active`, `WIP`, `Dormant`), cross-harness activity breakdown, session/commit counts, and last active date.
+- Hide/archive irrelevant projects (with inline confirmation) and restore them or add new workspace folders from the `+ Add Project` drawer. Hidden projects are filtered out across Journal, Heatmap, Triage, and Reports.
+- Repositories discovered automatically from configurable workspace roots, up to two levels deep.
 
-### Standup and Reports
-- Deterministic Markdown reports for today, yesterday, this week, the last seven days, or this month.
-- Standup format focused on Done, Pending, and Blockers.
-- Detailed format with per-project and per-session context.
-- Copy Markdown to the clipboard from the report view or the tray menu.
-- Optional AI refinement through OpenCode Go, OpenCode Console, a custom gateway, or local Ollama.
-- Free-form AI context field for audience, tone, points to emphasize, and target length.
+### OpenBot
+- Dedicated automation ledger for OpenBot routines, displaying KPI cards, selectable timeline metrics (`All Tokens`, `In + Out`, `Runs`) with live hover readouts, per-agent breakdowns, and routine progress bars.
+
+### Reports Studio
+- Deterministic Markdown reports for `Today`, `Yesterday`, `This Week`, `Last Week`, `Last 7 Days`, or `This Month`.
+- Three report formats:
+  - **Standup**: concise Done, In Progress, Blockers, and Next sections.
+  - **Detailed**: structured per-project and per-session breakdown.
+  - **Full Detailed (AI + Git Diffs)**: inspects actual Git commit patches (`git show --stat --patch`) across the selected period so AI can write a direct narrative of what changed in each project.
+- Live Preview / Edit mode with `Language` (`English` / `Português (BR)`), `Tone` (`Direct`, `Executive`, `Technical`), and free-form extra context.
+- Report drafts and options persist automatically across navigation until explicitly reset.
+- Copy Markdown to the clipboard from the report studio or the tray menu.
 
 ### Desktop experience
-- Native macOS menu bar and Windows system tray integration.
-- Closing the window keeps background sync running in the tray.
-- Five color themes plus an automatic light/dark option.
-- Self-hosted fonts, so the interface renders consistently offline.
-- Read-only harness detection and configurable Git workspace roots.
-- Local SQLite storage with no external database service.
+- Native macOS menu bar and Windows system tray integration; closing the window keeps background sync running in the tray.
+- **Single-instance protection**: launching the app while it is already running focuses the existing window instead of spawning duplicates.
+- **Launch Breadcrumbs at login**: optional OS autostart toggle in Settings for Windows and macOS (launches minimized to the tray/menu bar).
+- Five pixel-craft themes (starting with `Graphite & Chalk`) plus an automatic light/dark option.
+- Self-hosted fonts and strict Content Security Policy (CSP), so the interface renders consistently offline.
+- Read-only harness detection, configurable Git workspace roots, and local SQLite storage with no external database service.
 
 ## How capture works
 
@@ -80,7 +83,8 @@ Breadcrumbs reads existing local session data. It does not require plugins or ho
 | Claude Code | `~/.claude/projects` plus `history.jsonl` | Transcripts, user prompts, models, token usage, touched files, and session timing |
 | Pi Coding Agent | `~/.pi/agent/sessions`, or `PI_CODING_AGENT_SESSION_DIR` / `PI_CODING_AGENT_DIR` | JSONL transcripts, model switches, costs, tool edits, and session timing |
 | AGY (Antigravity) | `~/.gemini/antigravity` and `~/.gemini/antigravity-cli` | Conversation summaries, transcripts, tokens, workspace paths, and touched files |
-| Git | Repositories under the configured workspace roots | Commit history, authors, timestamps, and messages |
+| OpenBot | `%APPDATA%\OpenBot\openbot.db` or `~/Library/Application Support/OpenBot/openbot.db` | Automation routines, agent runs, token usage, and schedules (read-only) |
+| Git | Repositories under the configured workspace roots | Commit history, authors, timestamps, diffs, and messages |
 
 Git commits are matched to session windows by project and time. Standalone commits are kept in the timeline so the diary still reflects work done without an AI session.
 

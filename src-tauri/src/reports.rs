@@ -52,6 +52,15 @@ pub fn build(conn: &Connection, from_ms: i64, to_ms: i64, title: &str) -> Result
     build_with_format(conn, from_ms, to_ms, title, "detailed")
 }
 
+fn hidden_projects_set(conn: &Connection) -> HashSet<String> {
+    crate::db::get_state(conn, "hidden_projects")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_lowercase())
+        .collect()
+}
+
 /// Builds either a `"detailed"` or `"standup"` markdown report including Done vs Pending tracking.
 pub fn build_with_format(
     conn: &Connection,
@@ -60,6 +69,7 @@ pub fn build_with_format(
     title: &str,
     format: &str,
 ) -> Result<String, String> {
+    let hidden = hidden_projects_set(conn);
     let mut stmt = conn
         .prepare(
             "SELECT s.id, p.name, s.title, s.agent, s.model_id,
@@ -147,6 +157,9 @@ pub fn build_with_format(
         note,
     ) in &rows
     {
+        if hidden.contains(&project.to_lowercase()) {
+            continue;
+        }
         let commits = commit_messages(conn, &proj_ids, project, t0 - WINDOW_MS, t1 + WINDOW_MS)?;
         let dur = (t1 - t0).max(0);
         let is_multiday = local_day_string(*t0) != local_day_string(*t1);
@@ -291,6 +304,7 @@ fn local_datetime_string(ms: i64) -> String {
 /// Builds compact, structured evidence for AI refinement. The deterministic report
 /// describes the story; this block gives the model the exact facts behind it.
 pub fn build_ai_evidence(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<String, String> {
+    let hidden = hidden_projects_set(conn);
     let mut sessions_stmt = conn
         .prepare(
             "SELECT p.name, s.title, s.agent, s.model_id, s.status, s.note,
@@ -328,7 +342,10 @@ pub fn build_ai_evidence(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|s| !hidden.contains(&s.project.to_lowercase()) && s.status != "ignored")
+        .collect();
 
     let mut commits_stmt = conn
         .prepare(
@@ -351,7 +368,10 @@ pub fn build_ai_evidence(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<
         })
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|c| !hidden.contains(&c.project.to_lowercase()))
+        .collect();
 
     let from_day = local_day_string(from_ms);
     let to_day = local_day_string(to_ms);
@@ -537,6 +557,72 @@ pub fn build_ai_evidence(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<
     Ok(out)
 }
 
+/// Collects commit metadata `(project_name, project_path, hash, message, committed_at_ms)`
+/// for deep Git diff inspection outside the SQLite lock.
+pub fn collect_commits_for_diff(
+    conn: &Connection,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<Vec<(String, String, String, String, i64)>, String> {
+    let hidden = hidden_projects_set(conn);
+    let mut stmt = conn
+        .prepare(
+            "SELECT p.name, p.path, c.hash, c.message, c.committed_at_ms
+             FROM commits c JOIN projects p ON p.id = c.project_id
+             WHERE c.committed_at_ms >= ?1 AND c.committed_at_ms <= ?2
+             ORDER BY c.committed_at_ms DESC
+             LIMIT 35",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt
+        .query_map([from_ms, to_ms], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .filter(|(proj, _, _, _, _)| !hidden.contains(&proj.to_lowercase()))
+        .collect();
+
+    Ok(rows)
+}
+
+/// Runs `git show --stat --patch` on the collected commits to build deep code-change evidence.
+pub fn format_git_diff_evidence(commits: &[(String, String, String, String, i64)]) -> String {
+    if commits.is_empty() {
+        return String::new();
+    }
+    const MAX_TOTAL_CHARS: usize = 34_000;
+    const PER_COMMIT_CHARS: usize = 1_500;
+
+    let mut out = String::from("\n=== GIT COMMIT DIFFS (ACTUAL CODE CHANGES) ===\n");
+    let mut used = 0usize;
+
+    for (proj, path, hash, message, ts) in commits {
+        if used >= MAX_TOTAL_CHARS {
+            out.push_str("\n[Additional commit diffs omitted due to context budget]\n");
+            break;
+        }
+        let short_hash: String = hash.chars().take(7).collect();
+        let when = local_datetime_string(*ts);
+        let remaining = (MAX_TOTAL_CHARS - used).min(PER_COMMIT_CHARS);
+        if let Some(diff) =
+            crate::git::commit_diff_summary(std::path::Path::new(path), hash, remaining)
+        {
+            let block = format!("\n--- [{proj}] {short_hash} ({when}) {message} ---\n{diff}\n");
+            used += block.len();
+            out.push_str(&block);
+        }
+    }
+    out
+}
+
 fn commit_messages(
     conn: &Connection,
     proj_ids: &[(String, String)],
@@ -592,14 +678,20 @@ fn render_standup(title: &str, items: &[ReportRow], todos: &[TodoRow]) -> Result
         .iter()
         .filter(|i| {
             !i.title.is_empty()
-                && (i.status == "wip" || (i.status == "auto" && i.commits.is_empty()))
+                && (i.status == "wip"
+                    || (i.status == "auto"
+                        && i.commits.is_empty()
+                        && (i.files_changed > 0 || i.additions + i.deletions > 0)))
         })
         .collect();
     let shipped_items: Vec<&ReportRow> = items
         .iter()
         .filter(|i| {
             i.status == "shipped"
-                || (!i.commits.is_empty() && i.status != "blocked" && i.status != "wip")
+                || (!i.commits.is_empty()
+                    && i.status != "blocked"
+                    && i.status != "wip"
+                    && i.status != "ignored")
         })
         .collect();
 

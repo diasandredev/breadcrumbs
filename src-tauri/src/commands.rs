@@ -68,9 +68,14 @@ fn run_all_syncs(conn: &Connection) -> SyncStats {
 }
 
 #[tauri::command]
-pub fn sync_now(state: State<'_, AppState>) -> Result<SyncStats, String> {
-    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
-    Ok(run_all_syncs(&conn))
+pub async fn sync_now(app: tauri::AppHandle) -> Result<SyncStats, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+        Ok(run_all_syncs(&conn))
+    })
+    .await
+    .map_err(|e| format!("Sync task failed: {e}"))?
 }
 
 fn today_title_and_range() -> (String, i64, i64) {
@@ -203,8 +208,10 @@ pub fn set_ai_settings(settings: AiSettings, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
-pub fn list_ai_models(settings: AiSettings) -> Result<Vec<String>, String> {
-    ai::list_models(&settings)
+pub async fn list_ai_models(settings: AiSettings) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || ai::list_models(&settings))
+        .await
+        .map_err(|e| format!("Model list task failed: {e}"))?
 }
 
 fn count_by_agent(conn: &Connection, agent_key: &str) -> i64 {
@@ -286,15 +293,20 @@ pub fn get_openbot_status(state: State<'_, AppState>) -> Result<OpenBotStatus, S
 }
 
 #[tauri::command]
-pub fn get_openbot_summary(
+pub async fn get_openbot_summary(
     days: Option<u32>,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<OpenBotSummary, String> {
-    let path = {
-        let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
-        openbot::resolve_db_path(&conn)
-    };
-    openbot::summary(&path, days)
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = {
+            let state = app.state::<AppState>();
+            let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+            openbot::resolve_db_path(&conn)
+        };
+        openbot::summary(&path, days)
+    })
+    .await
+    .map_err(|e| format!("OpenBot summary task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -312,42 +324,120 @@ pub fn get_workspace_roots(state: State<'_, AppState>) -> Result<Vec<String>, St
     let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
     Ok(git::effective_roots_strings(&conn))
 }
-#[tauri::command]
-pub fn set_workspace_roots(
-    roots: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
-    let updated = git::save_workspace_roots(&conn, roots);
-    let _ = git::discover_repos(&conn);
-    let _ = git::sync_projects(&conn);
-    Ok(updated)
+
+fn load_hidden_projects(conn: &Connection) -> Vec<String> {
+    db::get_state(conn, "hidden_projects")
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn enhance_report(
+pub fn get_hidden_projects(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    Ok(load_hidden_projects(&conn))
+}
+
+#[tauri::command]
+pub fn set_project_hidden(
+    project_name: String,
+    hidden: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let clean = project_name.trim().to_string();
+    if clean.is_empty() {
+        return Err("Project name cannot be empty".into());
+    }
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    let mut list = load_hidden_projects(&conn);
+    list.retain(|p| !p.eq_ignore_ascii_case(&clean));
+    if hidden {
+        list.push(clean);
+        list.sort_by_key(|p| p.to_lowercase());
+    }
+    let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
+    db::set_state(&conn, "hidden_projects", &json);
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn get_autostart_enabled(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(enabled: bool, app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let mgr = app.autolaunch();
+    if enabled {
+        mgr.enable().map_err(|e| e.to_string())?;
+    } else {
+        mgr.disable().map_err(|e| e.to_string())?;
+    }
+    mgr.is_enabled().map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn set_workspace_roots(
+    roots: Vec<String>,
+    app: tauri::AppHandle,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let updated = git::save_workspace_roots(&conn, roots);
+        let _ = git::discover_repos(&conn);
+        let _ = git::sync_projects(&conn);
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| format!("Workspace roots task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn enhance_report(
     from_ms: i64,
     to_ms: i64,
     title: String,
     format: Option<String>,
     instructions: Option<String>,
-    state: State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<String, String> {
-    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
-    let cfg = load_ai_settings(&conn);
-    if !cfg.enabled {
-        return Err("AI summaries are disabled in Settings".into());
-    }
-    let fmt = format.as_deref().unwrap_or("detailed");
-    let base = reports::build_with_format(&conn, from_ms, to_ms, &title, fmt)?;
-    let evidence = reports::build_ai_evidence(&conn, from_ms, to_ms)?;
-    let instructions: String = instructions
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(4000)
-        .collect();
-    ai::enhance_report(&cfg, &base, &evidence, fmt, &instructions)
+    tauri::async_runtime::spawn_blocking(move || {
+        let (cfg, base, mut evidence, fmt, diff_commits) = {
+            let state = app.state::<AppState>();
+            let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+            let cfg = load_ai_settings(&conn);
+            if !cfg.enabled {
+                return Err("AI summaries are disabled in Settings".into());
+            }
+            let fmt = format.unwrap_or_else(|| "detailed".to_string());
+            let base_fmt = if fmt == "full_detailed" {
+                "detailed"
+            } else {
+                fmt.as_str()
+            };
+            let base = reports::build_with_format(&conn, from_ms, to_ms, &title, base_fmt)?;
+            let evidence = reports::build_ai_evidence(&conn, from_ms, to_ms)?;
+            let diff_commits = if fmt == "full_detailed" {
+                reports::collect_commits_for_diff(&conn, from_ms, to_ms)?
+            } else {
+                Vec::new()
+            };
+            (cfg, base, evidence, fmt, diff_commits)
+        };
+        if !diff_commits.is_empty() {
+            evidence.push_str(&reports::format_git_diff_evidence(&diff_commits));
+        }
+        let instructions: String = instructions
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(4000)
+            .collect();
+        ai::enhance_report(&cfg, &base, &evidence, &fmt, &instructions)
+    })
+    .await
+    .map_err(|e| format!("AI refine task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -372,7 +462,7 @@ pub fn set_session_status(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let valid = match status.as_str() {
-        "shipped" | "wip" | "blocked" | "auto" => status,
+        "shipped" | "wip" | "blocked" | "ignored" | "auto" => status,
         _ => "auto".into(),
     };
     let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
