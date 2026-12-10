@@ -228,7 +228,10 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let _ = app.remove_tray_by_id(TRAY_ID);
+                        app.exit(0);
+                    }
                     "open" => show_panel(app),
                     "sync" => commands::spawn_sync(app.clone()),
                     "report" => commands::copy_today_report(app.clone()),
