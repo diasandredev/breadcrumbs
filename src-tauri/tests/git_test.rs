@@ -9,18 +9,34 @@ fn git_sync_with_real_repo() {
     run(&repo, &["init", "-q"]);
     std::fs::write(repo.join("a.txt"), "hello").unwrap();
     run(&repo, &["add", "."]);
-    run(&repo, &[
-        "-c", "user.name=Fixture",
-        "-c", "user.email=fixture@test",
-        "commit", "-q", "-m", "initial commit",
-    ]);
+    run(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@test",
+            "commit",
+            "-q",
+            "-m",
+            "initial commit",
+        ],
+    );
     std::fs::write(repo.join("b.txt"), "world").unwrap();
     run(&repo, &["add", "."]);
-    run(&repo, &[
-        "-c", "user.name=Fixture",
-        "-c", "user.email=fixture@test",
-        "commit", "-q", "-m", "add world file",
-    ]);
+    run(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@test",
+            "commit",
+            "-q",
+            "-m",
+            "add world file",
+        ],
+    );
 
     let dir = std::env::temp_dir().join("breadcrumbs-test-diary-git2");
     let _ = std::fs::remove_dir_all(&dir);

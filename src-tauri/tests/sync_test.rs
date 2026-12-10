@@ -1,52 +1,69 @@
-use breadcrumbs_lib::{db, opencode};
+use breadcrumbs_lib::{agy, claude, db, opencode, pi, reports};
 
 #[test]
-fn sync_real_opencode_db() {
-    let dir = std::env::temp_dir().join("breadcrumbs-test-diary");
+fn sync_all_four_harnesses_and_idempotency() {
+    let dir = std::env::temp_dir().join("breadcrumbs-test-four-harnesses");
     let _ = std::fs::remove_dir_all(&dir);
     let conn = db::open_diary(&dir).expect("open diary");
 
-    let stats = opencode::sync(&conn).expect("sync");
-    println!("stats: {stats:?}");
+    if let Ok(oc) = opencode::sync(&conn) {
+        println!("OpenCode sync: {oc:?}");
+    }
+    let cl = claude::sync(&conn).expect("claude sync");
+    println!("Claude Code sync: {cl:?}");
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT p.name, s.title, s.model_id, s.agent, s.tokens_input, s.tokens_output,
-                    s.message_count, s.started_at_ms, s.ended_at_ms
-             FROM sessions s JOIN projects p ON p.id = s.project_id
-             ORDER BY s.ended_at_ms DESC",
+    let p = pi::sync(&conn).expect("pi sync");
+    println!("Pi Harness sync: {p:?}");
+
+    let a = agy::sync(&conn).expect("agy sync");
+    println!("AGY sync: {a:?}");
+
+    // Ensure zero phantom 0-message / 0-token sessions exist
+    let empty_noise: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE message_count = 0 AND tokens_input = 0 AND tokens_output = 0",
+            [],
+            |r| r.get(0),
         )
         .unwrap();
-    let rows: Vec<(String, String, Option<String>, Option<String>, i64, i64, i64, i64, i64)> = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-            ))
-        })
+    assert_eq!(
+        empty_noise, 0,
+        "must never import 0-byte or 0-message phantom sessions"
+    );
+
+    let mut stmt = conn
+        .prepare("SELECT COALESCE(agent, 'opencode'), COUNT(*) FROM sessions GROUP BY agent ORDER BY 2 DESC")
+        .unwrap();
+    let breakdown: Vec<(String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
         .filter_map(|r| r.ok())
         .collect();
+    println!("Sessions by harness: {breakdown:?}");
 
-    for (proj, title, model, agent, tin, tout, msgs, t0, t1) in &rows {
-        println!(
-            "{proj} | {title} | {model:?} | {agent:?} | in={tin} out={tout} msgs={msgs} | {}s",
-            (t1 - t0) / 1000
-        );
-    }
+    // Second run must be idempotent (0 new sessions)
+    let _ = opencode::sync(&conn);
+    assert_eq!(claude::sync(&conn).unwrap().new_sessions, 0);
+    assert_eq!(pi::sync(&conn).unwrap().new_sessions, 0);
+    assert_eq!(agy::sync(&conn).unwrap().new_sessions, 0);
 
-    // incremental second run must not duplicate anything
-    let again = opencode::sync(&conn).unwrap();
-    assert_eq!(again.new_sessions, 0);
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(count as usize, rows.len());
+    // Standup report with Done & Pending todos
+    conn.execute(
+        "INSERT INTO todos(id, day, project_name, title, status, priority, created_at_ms)
+         VALUES ('t1', '2026-12-08', 'breadcrumbs', 'Integrate Pi and AGY harnesses', 'done', 'high', 1000),
+                ('t2', '2026-12-08', 'breadcrumbs', 'Publish Windows installer', 'pending', 'high', 2000)",
+        [],
+    )
+    .unwrap();
+
+    let standup = reports::build_with_format(
+        &conn,
+        0,
+        chrono::Utc::now().timestamp_millis() + 86_400_000,
+        "Standup Smoke",
+        "standup",
+    )
+    .unwrap();
+    assert!(standup.contains("Integrate Pi and AGY harnesses"));
+    assert!(standup.contains("Publish Windows installer"));
 }

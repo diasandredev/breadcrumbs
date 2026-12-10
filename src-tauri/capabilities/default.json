@@ -5,7 +5,6 @@
   "windows": ["panel"],
   "permissions": [
     "core:default",
-    "opener:default",
     "clipboard-manager:default"
   ]
 }

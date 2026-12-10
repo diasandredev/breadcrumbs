@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -6,21 +8,125 @@ use rusqlite::Connection;
 use crate::db;
 use crate::models::Commit;
 
-/// Default workspace root scanned for repositories.
-fn default_roots() -> Vec<PathBuf> {
-    dirs::home_dir()
-        .map(|h| vec![h.join("Git")])
-        .unwrap_or_default()
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Expands `~/`, `~\`, and common Windows `%VAR%` prefixes in workspace root strings.
+pub fn expand_workspace_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    for (prefix, env_key) in [
+        ("%USERPROFILE%", "USERPROFILE"),
+        ("%LOCALAPPDATA%", "LOCALAPPDATA"),
+        ("%APPDATA%", "APPDATA"),
+    ] {
+        if trimmed.len() >= prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            if let Ok(val) = std::env::var(env_key) {
+                let suffix = trimmed[prefix.len()..].trim_start_matches(['/', '\\']);
+                return if suffix.is_empty() {
+                    PathBuf::from(val)
+                } else {
+                    PathBuf::from(val).join(suffix)
+                };
+            }
+        }
+    }
+    PathBuf::from(trimmed)
 }
 
-/// Workspace roots from settings (JSON array), falling back to ~/Git.
-fn workspace_roots(conn: &Connection) -> Vec<PathBuf> {
+/// Default workspace roots scanned for repositories across macOS, Windows, and Linux.
+pub fn default_roots() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let candidates = [
+        home.join("Git"),
+        home.join("Projects"),
+        home.join("Documents").join("Projects"),
+        home.join("Documents").join("GitHub"),
+        home.join("source").join("repos"),
+        home.join("dev"),
+        home.join("code"),
+        home.join("repos"),
+    ];
+    let existing: Vec<PathBuf> = candidates.into_iter().filter(|p| p.is_dir()).collect();
+    if !existing.is_empty() {
+        existing
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            vec![home.join("Documents").join("Projects")]
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            vec![home.join("Git")]
+        }
+    }
+}
+
+/// Workspace roots from settings (JSON array), falling back to detected default roots.
+pub fn workspace_roots(conn: &Connection) -> Vec<PathBuf> {
     match db::get_state(conn, "workspace_roots") {
         Some(json) => serde_json::from_str::<Vec<String>>(&json)
-            .map(|v| v.into_iter().map(PathBuf::from).collect())
-            .unwrap_or_else(|_| default_roots()),
+            .ok()
+            .map(|v| {
+                v.into_iter()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| expand_workspace_path(&s))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(default_roots),
         None => default_roots(),
     }
+}
+
+/// Returns effective workspace root paths as normalized strings for UI display.
+pub fn effective_roots_strings(conn: &Connection) -> Vec<String> {
+    workspace_roots(conn)
+        .into_iter()
+        .map(|p| db::normalize_project_path(&p.to_string_lossy()))
+        .collect()
+}
+
+/// Saves custom workspace roots (or resets to defaults when empty).
+pub fn save_workspace_roots(conn: &Connection, roots: Vec<String>) -> Vec<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for r in roots {
+        let trimmed = r.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let expanded = expand_workspace_path(trimmed);
+        let norm = db::normalize_project_path(&expanded.to_string_lossy());
+        let dup = cleaned.iter().any(|existing| {
+            #[cfg(target_os = "windows")]
+            {
+                existing.eq_ignore_ascii_case(&norm)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                existing == &norm
+            }
+        });
+        if !dup {
+            cleaned.push(norm);
+        }
+    }
+
+    if cleaned.is_empty() {
+        let _ = conn.execute("DELETE FROM sync_state WHERE key = 'workspace_roots'", []);
+    } else if let Ok(json) = serde_json::to_string(&cleaned) {
+        db::set_state(conn, "workspace_roots", &json);
+    }
+    effective_roots_strings(conn)
 }
 
 /// Walks workspace roots up to 2 levels deep registering every git repository
@@ -67,19 +173,31 @@ pub fn discover_repos(diary: &Connection) -> Result<usize, String> {
 }
 
 fn register_repo(diary: &Connection, path: &Path, now_ms: i64) -> bool {
-    let path_str = path.to_string_lossy();
+    let clean_path = db::normalize_project_path(&path.to_string_lossy());
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("unknown");
+
+    #[cfg(target_os = "windows")]
     let before: i64 = diary
         .query_row(
-            "SELECT COUNT(*) FROM projects WHERE path = ?1",
-            [&path_str],
+            "SELECT COUNT(*) FROM projects WHERE LOWER(path) = LOWER(?1)",
+            [&clean_path],
             |r| r.get(0),
         )
         .unwrap_or(0);
-    match db::upsert_project(diary, &path_str, name, now_ms) {
+
+    #[cfg(not(target_os = "windows"))]
+    let before: i64 = diary
+        .query_row(
+            "SELECT COUNT(*) FROM projects WHERE path = ?1",
+            [&clean_path],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    match db::upsert_project(diary, &clean_path, name, now_ms) {
         Ok(_) => before == 0,
         Err(_) => false,
     }
@@ -121,16 +239,17 @@ fn log_recent(repo: &Path, limit: u32) -> Result<Vec<Commit>, String> {
     if !repo.join(".git").exists() {
         return Err("not a git repository".into());
     }
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "log",
-            &format!("-n{limit}"),
-            "--pretty=format:%H%x1f%an%x1f%at%x1f%s",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo).args([
+        "log",
+        &format!("-n{limit}"),
+        "--pretty=format:%H%x1f%an%x1f%at%x1f%s",
+    ]);
+
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| e.to_string())?;
 
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
@@ -154,6 +273,55 @@ fn log_recent(repo: &Path, limit: u32) -> Result<Vec<Commit>, String> {
         });
     }
     Ok(commits)
+}
+
+/// Returns commit body, file stat summary, and a bounded unified diff excerpt for AI deep analysis.
+pub fn commit_diff_summary(repo_path: &Path, hash: &str, max_chars: usize) -> Option<String> {
+    if !repo_path.is_dir() {
+        return None;
+    }
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-C",
+        &repo_path.to_string_lossy(),
+        "show",
+        "--stat",
+        "--patch",
+        "--unified=1",
+        "--no-color",
+        "--format=%B",
+        hash,
+        "--",
+        ".",
+        ":!*.lock",
+        ":!*lock.json",
+        ":!*.png",
+        ":!*.ico",
+        ":!*.icns",
+        ":!*.woff2",
+        ":!*.jpg",
+        ":!*.webp",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let mut s: String = trimmed.chars().take(max_chars).collect();
+        s.push_str("\n... [diff truncated]");
+        Some(s)
+    }
 }
 
 /// Commits for one project within a time window [from_ms, to_ms].
