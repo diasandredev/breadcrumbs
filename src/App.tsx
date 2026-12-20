@@ -146,7 +146,11 @@ export function App(): JSX.Element {
     }
   }
 
+  const repoStatusInFlightRef = useRef(false);
+
   async function refreshRepoStatuses() {
+    if (repoStatusInFlightRef.current) return;
+    repoStatusInFlightRef.current = true;
     try {
       const list = await invoke<RepoGitStatus[]>("get_repo_statuses");
       const map: Record<string, RepoGitStatus> = {};
@@ -156,22 +160,33 @@ export function App(): JSX.Element {
       setRepoStatuses(map);
     } catch (e) {
       console.error(e);
+    } finally {
+      repoStatusInFlightRef.current = false;
     }
   }
 
   useEffect(() => {
     load();
-    refreshRepoStatuses();
+    let cancelled = false;
     let unlistenDone: (() => void) | undefined;
     let unlistenStart: (() => void) | undefined;
-    listen("sync-started", () => setSyncing(true)).then(
-      (fn) => (unlistenStart = fn)
-    );
+
+    listen("sync-started", () => {
+      if (!cancelled) setSyncing(true);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenStart = fn;
+    });
+
     listen("sync-done", () => {
-      setSyncing(false);
-      load();
-      refreshRepoStatuses();
-    }).then((fn) => (unlistenDone = fn));
+      if (!cancelled) {
+        setSyncing(false);
+        load();
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenDone = fn;
+    });
 
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -181,11 +196,18 @@ export function App(): JSX.Element {
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      cancelled = true;
       unlistenDone?.();
       unlistenStart?.();
       window.removeEventListener("keydown", onKey);
     };
   }, []);
+
+  useEffect(() => {
+    if (tab === "projects") {
+      refreshRepoStatuses();
+    }
+  }, [tab]);
 
   const allSessions = data?.sessions ?? [];
   const allTodos = data?.todos ?? [];
@@ -259,6 +281,100 @@ export function App(): JSX.Element {
   )
     .filter((name) => !hiddenProjectSet.has(name.toLowerCase()))
     .sort();
+
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+
+  const projectNamesKey = projectNames.join("\0");
+  const paletteActions = useMemo<PaletteAction[]>(() => {
+    const base: PaletteAction[] = [
+      {
+        id: "nav-diary",
+        group: "Navigate",
+        label: "Journal",
+        hint: "Timeline & Heatmap",
+        run: () => setTab("diary"),
+      },
+      {
+        id: "nav-tracker",
+        group: "Navigate",
+        label: "Tasks & AI Triage",
+        run: () => setTab("tracker"),
+      },
+      {
+        id: "nav-projects",
+        group: "Navigate",
+        label: "Projects & Repos",
+        hint: "Live Git status",
+        run: () => setTab("projects"),
+      },
+      {
+        id: "nav-openbot",
+        group: "Navigate",
+        label: "OpenBot Ledger",
+        run: () => setTab("openbot"),
+      },
+      {
+        id: "nav-reports",
+        group: "Navigate",
+        label: "Reports Studio",
+        hint: "Standup / History / Share Card",
+        run: () => setTab("reports"),
+      },
+      {
+        id: "nav-settings",
+        group: "Navigate",
+        label: "Settings",
+        run: () => setTab("settings"),
+      },
+      {
+        id: "act-search",
+        group: "Action",
+        label: "Focus Diary Search",
+        run: () => {
+          setTab("diary");
+          setTimeout(() => searchRef.current?.focus(), 30);
+        },
+      },
+      {
+        id: "act-sync",
+        group: "Action",
+        label: "Sync All Harnesses & Git",
+        run: () => {
+          syncRef.current();
+          refreshRepoStatuses();
+        },
+      },
+      {
+        id: "act-backup",
+        group: "Action",
+        label: "Back up Database",
+        hint: "Local snapshot",
+        run: () => {
+          invoke<string>("backup_diary_db")
+            .then((path) => {
+              setSyncToast("✓ Backup saved");
+              console.info("Backup saved:", path);
+              setTimeout(() => setSyncToast(""), 3200);
+            })
+            .catch((e) => console.error(e));
+        },
+      },
+    ];
+    const projActions: PaletteAction[] = projectNames
+      .slice(0, 12)
+      .map((name) => ({
+        id: `proj-${name}`,
+        group: "Project",
+        label: name,
+        hint: "Filter Journal",
+        run: () => {
+          setProjectFilter(name);
+          setTab("diary");
+        },
+      }));
+    return [...base, ...projActions];
+  }, [projectNamesKey]);
 
   const totalTokens = visibleSessions.reduce(
     (acc, s) => acc + s.tokensInput + s.tokensOutput,
@@ -850,95 +966,7 @@ export function App(): JSX.Element {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        actions={useMemo<PaletteAction[]>(() => {
-          const base: PaletteAction[] = [
-            {
-              id: "nav-diary",
-              group: "Navigate",
-              label: "Journal",
-              hint: "Timeline & Heatmap",
-              run: () => setTab("diary"),
-            },
-            {
-              id: "nav-tracker",
-              group: "Navigate",
-              label: "Tasks & AI Triage",
-              run: () => setTab("tracker"),
-            },
-            {
-              id: "nav-projects",
-              group: "Navigate",
-              label: "Projects & Repos",
-              hint: "Live Git status",
-              run: () => setTab("projects"),
-            },
-            {
-              id: "nav-openbot",
-              group: "Navigate",
-              label: "OpenBot Ledger",
-              run: () => setTab("openbot"),
-            },
-            {
-              id: "nav-reports",
-              group: "Navigate",
-              label: "Reports Studio",
-              hint: "Standup / History / Share Card",
-              run: () => setTab("reports"),
-            },
-            {
-              id: "nav-settings",
-              group: "Navigate",
-              label: "Settings",
-              run: () => setTab("settings"),
-            },
-            {
-              id: "act-search",
-              group: "Action",
-              label: "Focus Diary Search",
-              run: () => {
-                setTab("diary");
-                setTimeout(() => searchRef.current?.focus(), 30);
-              },
-            },
-            {
-              id: "act-sync",
-              group: "Action",
-              label: "Sync All Harnesses & Git",
-              run: () => {
-                sync();
-                refreshRepoStatuses();
-              },
-            },
-            {
-              id: "act-backup",
-              group: "Action",
-              label: "Back up Database",
-              hint: "Local snapshot",
-              run: () => {
-                invoke<string>("backup_diary_db")
-                  .then((path) => {
-                    setSyncToast(`✓ Backup saved`);
-                    console.info("Backup saved:", path);
-                    setTimeout(() => setSyncToast(""), 3200);
-                  })
-                  .catch((e) => console.error(e));
-              },
-            },
-          ];
-          const projActions: PaletteAction[] = projectNames
-            .slice(0, 12)
-            .map((name) => ({
-              id: `proj-${name}`,
-              group: "Project",
-              label: name,
-              hint: "Filter Journal",
-              run: () => {
-                setProjectFilter(name);
-                setTab("diary");
-              },
-            }));
-          return [...base, ...projActions];
-        }, [projectNames, sync])}
+        actions={paletteActions}
       />
     </div>
   );

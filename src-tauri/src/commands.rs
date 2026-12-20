@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
@@ -28,6 +28,25 @@ pub struct AppState(pub Mutex<Connection>);
 
 static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_SYNC_MS: AtomicI64 = AtomicI64::new(0);
+static REPO_STATUS_RUNNING: AtomicBool = AtomicBool::new(false);
+static REPO_STATUS_CACHE: OnceLock<Mutex<Option<(i64, Vec<RepoGitStatus>)>>> = OnceLock::new();
+
+struct RepoStatusGuard;
+
+impl RepoStatusGuard {
+    fn try_acquire() -> Option<Self> {
+        REPO_STATUS_RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for RepoStatusGuard {
+    fn drop(&mut self) {
+        REPO_STATUS_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
 
 struct SyncGuard;
 
@@ -896,7 +915,30 @@ pub fn set_git_settings(
 
 #[tauri::command]
 pub async fn get_repo_statuses(app: tauri::AppHandle) -> Result<Vec<RepoGitStatus>, String> {
+    const CACHE_TTL_MS: i64 = 30_000;
+    let cache = REPO_STATUS_CACHE.get_or_init(|| Mutex::new(None));
+
+    // Return cached statuses immediately if fresh
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, ref list)) = *guard {
+            if now_ms().saturating_sub(ts) < CACHE_TTL_MS {
+                return Ok(list.clone());
+            }
+        }
+    }
+
+    // Prevent concurrent bursts of `git status` subprocesses
+    let Some(_inflight) = RepoStatusGuard::try_acquire() else {
+        let cached = cache
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(_, list)| list.clone()))
+            .unwrap_or_default();
+        return Ok(cached);
+    };
+
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = _inflight;
         let projects: Vec<(String, String)> = {
             let state = app.state::<AppState>();
             let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
@@ -910,7 +952,11 @@ pub async fn get_repo_statuses(app: tauri::AppHandle) -> Result<Vec<RepoGitStatu
                 .collect();
             rows
         };
-        Ok(git::collect_repo_statuses(&projects))
+        let list = git::collect_repo_statuses(&projects);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((now_ms(), list.clone()));
+        }
+        Ok(list)
     })
     .await
     .map_err(|e| format!("Repo status task failed: {e}"))?

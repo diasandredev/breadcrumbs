@@ -1,7 +1,7 @@
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use rusqlite::Connection;
 
@@ -276,9 +276,9 @@ pub fn sync_projects(diary: &Connection) -> Result<u32, String> {
         return Ok(0);
     }
 
-    // Execute `git log` in parallel batches of up to 4 repos
+    // Execute `git log` with bounded concurrency (max 2 repos at a time)
     let mut total = 0u32;
-    for chunk in to_scan.chunks(4) {
+    for chunk in to_scan.chunks(2) {
         let results: Vec<(String, String, Result<Vec<Commit>, String>)> =
             std::thread::scope(|s| {
                 let handles: Vec<_> = chunk
@@ -348,7 +348,10 @@ fn log_recent(
     if let Some(secs) = since_secs {
         cmd.arg(format!("--since={secs}"));
     }
-    cmd.arg("--pretty=format:%H%x1f%an%x1f%at%x1f%s");
+    cmd.arg("--pretty=format:%H%x1f%an%x1f%at%x1f%s")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -393,7 +396,10 @@ pub fn repo_git_status(project_id: &str, repo: &Path) -> RepoGitStatus {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(repo)
-        .args(["status", "--porcelain", "--branch"]);
+        .args(["status", "--porcelain", "--branch"])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
@@ -434,10 +440,11 @@ pub fn repo_git_status(project_id: &str, repo: &Path) -> RepoGitStatus {
     }
 }
 
-/// Collects live branch and dirty working tree status for all known projects in parallel.
+/// Collects live branch and dirty working tree status for all known projects
+/// with low concurrency to avoid spawning bursts of git subprocesses on Windows.
 pub fn collect_repo_statuses(projects: &[(String, String)]) -> Vec<RepoGitStatus> {
     let mut all = Vec::with_capacity(projects.len());
-    for chunk in projects.chunks(6) {
+    for chunk in projects.chunks(2) {
         let batch: Vec<RepoGitStatus> = std::thread::scope(|s| {
             let handles: Vec<_> = chunk
                 .iter()
