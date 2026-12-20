@@ -48,7 +48,8 @@ Everything is stored locally. Session capture is read-only, and AI report polish
 - Promote any session into a tracked task, mark it `Shipped`, or `Ignore` noise so it stays out of triage and standup reports.
 
 ### Projects
-- Structured repository directory with quick search, status badges (`Active`, `WIP`, `Dormant`), cross-harness activity breakdown, session/commit counts, and last active date.
+- Structured repository directory with quick search, status badges (`Active`, `WIP`, `Dormant`), live Git branch and uncommitted (`DIRTY`) file counts, cross-harness activity breakdown, session/commit counts, and last active date.
+- Hover quick actions (`DIR` / `CODE`) to open any repository in your file manager or VS Code without leaving the app.
 - Hide/archive irrelevant projects (with inline confirmation) and restore them or add new workspace folders from the `+ Add Project` drawer. Hidden projects are filtered out across Journal, Heatmap, Triage, and Reports.
 - Repositories discovered automatically from configurable workspace roots, up to two levels deep.
 
@@ -63,15 +64,19 @@ Everything is stored locally. Session capture is read-only, and AI report polish
   - **Full Detailed (AI + Git Diffs)**: inspects actual Git commit patches (`git show --stat --patch`) across the selected period so AI can write a direct narrative of what changed in each project.
 - Live Preview / Edit mode with `Language` (`English` / `Português (BR)`), `Tone` (`Direct`, `Executive`, `Technical`), and free-form extra context.
 - Report drafts and options persist automatically across navigation until explicitly reset.
-- Copy Markdown to the clipboard from the report studio or the tray menu.
+- **History drawer**: save snapshots, revisit past reports, or delete old entries locally.
+- **Inspect AI Payload**: preview the exact evidence and Git diffs before sending anything to an AI provider.
+- **Export & Share**: copy Markdown to the clipboard (or from the tray menu), export `.md` files to Downloads, or generate a theme-matched **Shareable Report Card** (PNG).
 
 ### Desktop experience
 - Native macOS menu bar and Windows system tray integration; closing the window keeps background sync running in the tray.
+- **Command Palette (`Ctrl+K` / `Cmd+K`)**: jump between views, focus diary search, trigger sync, back up the database, or filter straight into any project.
 - **Single-instance protection**: launching the app while it is already running focuses the existing window instead of spawning duplicates.
 - **Launch Breadcrumbs at login**: optional OS autostart toggle in Settings for Windows and macOS (launches minimized to the tray/menu bar).
+- **Local database backup**: create consistent SQLite snapshots directly from Settings or the Command Palette.
 - Five pixel-craft themes (starting with `Graphite & Chalk`) plus an automatic light/dark option.
 - Self-hosted fonts and strict Content Security Policy (CSP), so the interface renders consistently offline.
-- Read-only harness detection, configurable Git workspace roots, and local SQLite storage with no external database service.
+- Read-only harness detection, configurable Git workspace roots (with optional `--all` branch scanning), and local SQLite storage with no external database service.
 
 ## How capture works
 
@@ -165,14 +170,19 @@ cargo clippy --all-targets -- -D warnings
 ```text
 .
 ├── src/                  Preact + TypeScript interface
-│   ├── App.tsx           Application shell and views
+│   ├── App.tsx           Application shell, state orchestration, and navigation
 │   ├── App.css           Themes, layout, and component styles
+│   ├── types.ts          Shared TypeScript contracts
 │   ├── pixelArt.tsx      Pixel-art logo, sprites, and palette definitions
+│   ├── lib/              Formatting, harness, and date helpers
+│   ├── components/       Command Palette, heatmap, timeline, checklist, session card, share card
+│   ├── views/            Tasks/Triage, Projects, OpenBot, Reports Studio, Settings
 │   └── assets/fonts/     Self-hosted Latin font subsets and licenses
 ├── src-tauri/            Rust backend and Tauri shell
-│   ├── src/              Session importers, Git sync, reports, AI client, and commands
+│   ├── src/              HarnessImporter trait, importers, Git sync, reports, AI client, commands
 │   ├── tests/            Backend integration tests
 │   └── tauri.conf.json   Window, tray, bundle, and security configuration
+├── .github/workflows/    CI (typecheck, Vite build, cargo test, clippy)
 ├── docs/                 Screenshots and other documentation assets
 └── README.md
 ```
@@ -188,7 +198,7 @@ cargo clippy --all-targets -- -D warnings
 
 ## Roadmap
 
-- Additional session sources behind the same importer interface.
-- Shareable report cards.
-- Export reports to a file with a save dialog.
+- Additional session sources behind the unified `HarnessImporter` interface (e.g., Codex CLI, Cursor, Windsurf).
+- Native OS keychain storage (`keyring`) for provider API keys.
+- Native save/folder picker dialogs (`tauri-plugin-dialog`).
 - Optional encrypted backup of the diary database.

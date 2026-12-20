@@ -30,12 +30,12 @@ export function ShareReportCardModal({
     if (!ctx) return;
 
     const styles = getComputedStyle(document.documentElement);
-    const bg = styles.getPropertyValue("--bg").trim() || "#171412";
-    const card = styles.getPropertyValue("--surface").trim() || "#211d1a";
-    const border = styles.getPropertyValue("--border").trim() || "#3a322d";
-    const text = styles.getPropertyValue("--text").trim() || "#f2eae2";
-    const muted = styles.getPropertyValue("--muted").trim() || "#a99b8e";
-    const accent = styles.getPropertyValue("--accent").trim() || "#e3a857";
+    const bg = styles.getPropertyValue("--bg-inset").trim() || "#171412";
+    const card = styles.getPropertyValue("--bg-panel").trim() || "#211d1a";
+    const border = styles.getPropertyValue("--border-px").trim() || "#3a322d";
+    const text = styles.getPropertyValue("--text-primary").trim() || "#f2eae2";
+    const muted = styles.getPropertyValue("--text-muted").trim() || "#a99b8e";
+    const accent = styles.getPropertyValue("--accent-primary").trim() || "#e3a857";
 
     const w = 960;
     const h = 500;

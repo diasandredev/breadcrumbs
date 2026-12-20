@@ -631,23 +631,33 @@ export function SettingsView({
           </button>
         </div>
 
-        <label class="px-check-toggle">
-          <input
-            type="checkbox"
-            checked={treatAcp}
-            onChange={(e) =>
-              setTreatAcp((e.target as HTMLInputElement).checked)
-            }
-          />
-          <span>Treat ACP sessions as automation (fallback)</span>
-        </label>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: "6px",
+            marginTop: "10px",
+          }}
+        >
+          <label class="px-check-toggle">
+            <input
+              type="checkbox"
+              checked={treatAcp}
+              onChange={(e) =>
+                setTreatAcp((e.target as HTMLInputElement).checked)
+              }
+            />
+            <span>Treat ACP sessions as automation (fallback)</span>
+          </label>
 
-        <span class="px-hint">
-          Sessions under these roots are classified as automation and removed
-          from the diary. The OpenBot screen reads its ledger directly from
-          this database. Path matching is the primary rule; ACP metadata is an
-          optional fallback.
-        </span>
+          <span class="px-hint" style={{ display: "block" }}>
+            Sessions under these roots are classified as automation and removed
+            from the diary. The OpenBot screen reads its ledger directly from
+            this database. Path matching is the primary rule; ACP metadata is an
+            optional fallback.
+          </span>
+        </div>
       </section>
 
       {/* 5. AI REPORT ENHANCEMENTS */}

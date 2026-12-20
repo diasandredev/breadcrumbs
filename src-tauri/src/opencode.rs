@@ -245,8 +245,24 @@ impl AutomationPolicy {
         })
     }
 
+    fn looks_like_openbot_prompt(title: &str) -> bool {
+        title
+            .to_ascii_lowercase()
+            .contains("<openbot-developer-instructions>")
+    }
+
+    fn looks_like_openbot_temp_dir(directory: &str) -> bool {
+        directory
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+            .split('/')
+            .any(|seg| seg.starts_with("openbot-profile-"))
+    }
+
     fn is_automation(&self, raw: &RawSession) -> bool {
         self.path_matches_root(&raw.directory)
+            || Self::looks_like_openbot_temp_dir(&raw.directory)
+            || Self::looks_like_openbot_prompt(&raw.title)
             || (!raw.id.is_empty() && self.provider_session_ids.contains(&raw.id))
             || (self.treat_acp_as_automation && raw.is_acp)
     }
@@ -306,6 +322,17 @@ fn prune_automation(
             .execute("DELETE FROM sessions WHERE id = ?1", [id])
             .map_err(|e| e.to_string())?;
     }
+    // Retroactively remove OpenBot temp-profile / injected-instruction sessions
+    removed += diary
+        .execute(
+            "DELETE FROM sessions
+             WHERE lower(title) LIKE '%<openbot-developer-instructions>%'
+                OR project_id IN (
+                    SELECT id FROM projects WHERE lower(path) LIKE '%openbot-profile-%'
+                )",
+            [],
+        )
+        .unwrap_or(0);
 
     // Remove now-empty automation projects (agent-* dirs) so the Projects view
     // stays clean. Dormant git repos with no sessions/commits are preserved.
@@ -318,7 +345,8 @@ fn prune_automation(
         .filter_map(|r| r.ok())
         .collect();
     for (project_id, path) in projects {
-        if !policy.path_matches_root(&path) {
+        if !(policy.path_matches_root(&path) || AutomationPolicy::looks_like_openbot_temp_dir(&path))
+        {
             continue;
         }
         let sessions: i64 = diary

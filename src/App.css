@@ -1722,7 +1722,7 @@ select option {
   align-items: start;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 780px) {
   .px-tasks-layout {
   display: grid;
   grid-template-columns: 1fr 350px;
@@ -1788,7 +1788,7 @@ select option {
   gap: 10px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 780px) {
   .px-agent-stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -1814,16 +1814,16 @@ select option {
 
 .px-repos-panel {
   padding: 0;
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 .px-repos-head,
 .px-repo-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1.8fr) 96px 175px 165px 104px 104px;
+  grid-template-columns: minmax(190px, 1.8fr) 74px minmax(112px, 1fr) minmax(112px, 0.9fr) 74px 48px;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
+  gap: 10px;
+  padding: 10px 12px;
 }
 
 .px-repos-head {
@@ -1887,6 +1887,8 @@ select option {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  flex: 0 0 auto;
+  max-width: 65%;
 }
 
 .px-repo-col-status {
@@ -1917,7 +1919,7 @@ select option {
   gap: 4px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 780px) {
   .px-repos-head {
     display: none;
   }
@@ -2467,7 +2469,7 @@ select option {
   align-items: stretch;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 780px) {
   .px-ob-split {
     grid-template-columns: 1fr;
   }
@@ -2642,8 +2644,8 @@ select option {
 
 .cmd-palette-panel {
   width: min(600px, 92vw);
-  background: var(--surface);
-  border: 2px solid var(--border);
+  background: var(--bg-panel);
+  border: 2px solid var(--border-px);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
@@ -2655,14 +2657,14 @@ select option {
   align-items: center;
   gap: 10px;
   padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
+  border-bottom: 1px solid var(--border-px);
+  background: var(--bg-inset);
 }
 
 .cmd-palette-prompt {
   font-family: "JetBrains Mono", monospace;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-primary);
 }
 
 .cmd-palette-input {
@@ -2670,7 +2672,7 @@ select option {
   border: none;
   outline: none;
   background: transparent;
-  color: var(--text);
+  color: var(--text-primary);
   font-size: 14px;
   font-family: inherit;
 }
@@ -2679,8 +2681,8 @@ select option {
   font-family: "JetBrains Mono", monospace;
   font-size: 10px;
   padding: 2px 6px;
-  border: 1px solid var(--border);
-  color: var(--muted);
+  border: 1px solid var(--border-px);
+  color: var(--text-muted);
 }
 
 .cmd-palette-list {
@@ -2692,7 +2694,7 @@ select option {
 .cmd-palette-empty {
   padding: 18px;
   text-align: center;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -2704,22 +2706,22 @@ select option {
   padding: 9px 10px;
   border: none;
   background: transparent;
-  color: var(--text);
+  color: var(--text-primary);
   text-align: left;
   cursor: pointer;
   font-size: 13px;
 }
 
 .cmd-palette-item.active {
-  background: var(--bg);
-  outline: 1px solid var(--accent);
+  background: var(--bg-elevated);
+  outline: 1px solid var(--accent-primary);
 }
 
 .cmd-palette-group {
   font-family: "JetBrains Mono", monospace;
   font-size: 10px;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--accent-primary);
   min-width: 68px;
 }
 
@@ -2730,39 +2732,63 @@ select option {
 
 .cmd-palette-hint {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .px-git-branch-pill {
   font-family: "JetBrains Mono", monospace;
-  font-size: 10px;
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  color: var(--muted);
-  background: var(--bg);
+  font-size: 9.5px;
+  line-height: 1.25;
+  padding: 1px 5px;
+  border: 1px solid var(--border-px);
+  color: var(--text-muted);
+  background: var(--bg-inset);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 110px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .px-repo-path-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+  height: 20px;
+}
+
+.px-repo-path-row .px-repo-path {
+  flex: 1;
   min-width: 0;
 }
 
 .px-repo-quick-actions {
   display: inline-flex;
+  align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  opacity: 0.75;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.px-repo-quick-actions .px-mini-btn {
+  height: 18px;
+  line-height: 1;
+  padding: 0 5px;
+  font-size: 9px;
 }
 
 .px-repo-row:hover .px-repo-quick-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .px-report-history-drawer {
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
+  border-bottom: 1px solid var(--border-px);
+  background: var(--bg-inset);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -2778,14 +2804,14 @@ select option {
   gap: 10px;
   font-size: 12px;
   padding: 6px 8px;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--border-px);
+  background: var(--bg-panel);
 }
 
 .share-card-modal {
   width: min(760px, 94vw);
-  background: var(--surface);
-  border: 2px solid var(--border);
+  background: var(--bg-panel);
+  border: 2px solid var(--border-px);
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -2804,7 +2830,7 @@ select option {
 .share-card-canvas {
   width: 100%;
   height: auto;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-px);
   display: block;
 }
 
@@ -2820,9 +2846,9 @@ select option {
   max-height: 60vh;
   overflow: auto;
   padding: 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  color: var(--text);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-px);
+  color: var(--text-primary);
   font-family: "JetBrains Mono", monospace;
   font-size: 11px;
   white-space: pre-wrap;

@@ -179,14 +179,25 @@ pub fn provider_session_ids_for(conn: &Connection) -> HashSet<String> {
     provider_session_ids(&resolve_db_path(conn))
 }
 
+fn same_path(a: &str, b: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        a == b
+    }
+}
+
 pub fn default_automation_roots() -> Vec<String> {
-    let mut roots = Vec::new();
+    let mut roots: Vec<String> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         for name in ["OpenBot", "openbot"] {
             let candidate = home.join(name);
             if candidate.exists() {
                 let normalized = db::normalize_project_path(&candidate.to_string_lossy());
-                if !normalized.is_empty() && !roots.contains(&normalized) {
+                if !normalized.is_empty() && !roots.iter().any(|r| same_path(r, &normalized)) {
                     roots.push(normalized);
                 }
             }
@@ -206,14 +217,15 @@ pub fn automation_roots(conn: &Connection) -> Vec<String> {
         stored
     };
 
-    let mut normalized: Vec<String> = roots
-        .iter()
-        .map(|r| db::normalize_project_path(r))
-        .filter(|r| !r.trim().is_empty())
-        .collect();
-    normalized.sort();
-    normalized.dedup();
-    normalized
+    let mut deduped: Vec<String> = Vec::new();
+    for r in roots {
+        let normalized = db::normalize_project_path(&r);
+        if !normalized.trim().is_empty() && !deduped.iter().any(|e| same_path(e, &normalized)) {
+            deduped.push(normalized);
+        }
+    }
+    deduped.sort_by_key(|r| r.to_lowercase());
+    deduped
 }
 
 pub fn treat_acp_as_automation(conn: &Connection) -> bool {
