@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +22,25 @@ use crate::pi;
 use crate::reports;
 
 pub struct AppState(pub Mutex<Connection>);
+
+static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct SyncGuard;
+
+impl SyncGuard {
+    fn try_acquire() -> Option<Self> {
+        SYNC_RUNNING
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        SYNC_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -70,8 +90,14 @@ fn run_all_syncs(conn: &Connection) -> SyncStats {
 #[tauri::command]
 pub async fn sync_now(app: tauri::AppHandle) -> Result<SyncStats, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let Some(_guard) = SyncGuard::try_acquire() else {
+            return Ok(SyncStats {
+                new_sessions: 0,
+                updated_sessions: 0,
+            });
+        };
+        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let conn = db::open_connection(&data_dir).map_err(|e| format!("db open failed: {e}"))?;
         Ok(run_all_syncs(&conn))
     })
     .await
@@ -382,11 +408,16 @@ pub async fn set_workspace_roots(
     app: tauri::AppHandle,
 ) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
-        let updated = git::save_workspace_roots(&conn, roots);
-        let _ = git::discover_repos(&conn);
-        let _ = git::sync_projects(&conn);
+        let updated = {
+            let state = app.state::<AppState>();
+            let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+            git::save_workspace_roots(&conn, roots)
+        };
+        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        if let Ok(conn) = db::open_connection(&data_dir) {
+            let _ = git::discover_repos(&conn);
+            let _ = git::sync_projects(&conn);
+        }
         Ok(updated)
     })
     .await
@@ -746,9 +777,13 @@ pub fn get_timeline(days: u32, state: State<'_, AppState>) -> Result<TimelineDat
 /// Runs a background sync across all 4 harnesses (OpenCode, Claude Code, Pi, AGY) + Git.
 pub fn spawn_sync(app: tauri::AppHandle) {
     std::thread::spawn(move || {
+        let Some(_guard) = SyncGuard::try_acquire() else {
+            return;
+        };
         let result = (|| -> Result<SyncStats, String> {
-            let state: tauri::State<AppState> = app.state();
-            let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+            let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+            let conn =
+                db::open_connection(&data_dir).map_err(|e| format!("db open failed: {e}"))?;
             Ok(run_all_syncs(&conn))
         })();
         match result {

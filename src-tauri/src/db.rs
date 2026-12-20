@@ -63,10 +63,16 @@ CREATE TABLE IF NOT EXISTS todos (
 CREATE INDEX IF NOT EXISTS todos_day_idx ON todos(day);
 "#;
 
-pub fn open_diary(app_data_dir: &Path) -> Result<Connection, rusqlite::Error> {
+pub fn open_connection(app_data_dir: &Path) -> Result<Connection, rusqlite::Error> {
     std::fs::create_dir_all(app_data_dir).ok();
     let conn = Connection::open(app_data_dir.join("diary.db"))?;
-    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    Ok(conn)
+}
+
+pub fn open_diary(app_data_dir: &Path) -> Result<Connection, rusqlite::Error> {
+    let conn = open_connection(app_data_dir)?;
     conn.execute_batch(MIGRATIONS)?;
 
     // safe migrations for existing databases
