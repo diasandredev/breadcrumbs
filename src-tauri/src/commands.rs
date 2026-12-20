@@ -1,5 +1,6 @@
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,9 +13,11 @@ use crate::ai::{self, AiSettings};
 use crate::claude;
 use crate::db;
 use crate::git;
+use crate::importer;
 use crate::models::{
-    AgentStatus, Commit, OpenBotSettings, OpenBotStatus, OpenBotSummary, ProjectInfo, Session,
-    SessionWithCommits, SyncStats, TimelineData, TodoItem,
+    AgentStatus, Commit, GitSettings, OpenBotSettings, OpenBotStatus, OpenBotSummary, ProjectInfo,
+    RepoGitStatus, ReportHistoryItem, SearchResultItem, Session, SessionWithCommits, SyncStats,
+    TimelineData, TodoItem,
 };
 use crate::openbot;
 use crate::opencode;
@@ -24,6 +27,7 @@ use crate::reports;
 pub struct AppState(pub Mutex<Connection>);
 
 static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
+static LAST_SYNC_MS: AtomicI64 = AtomicI64::new(0);
 
 struct SyncGuard;
 
@@ -58,22 +62,7 @@ fn day_string(ms: i64) -> String {
 }
 
 fn run_all_syncs(conn: &Connection) -> SyncStats {
-    let mut stats = opencode::sync(conn).unwrap_or(SyncStats {
-        new_sessions: 0,
-        updated_sessions: 0,
-    });
-    if let Ok(c_stats) = claude::sync(conn) {
-        stats.new_sessions += c_stats.new_sessions;
-        stats.updated_sessions += c_stats.updated_sessions;
-    }
-    if let Ok(p_stats) = pi::sync(conn) {
-        stats.new_sessions += p_stats.new_sessions;
-        stats.updated_sessions += p_stats.updated_sessions;
-    }
-    if let Ok(a_stats) = agy::sync(conn) {
-        stats.new_sessions += a_stats.new_sessions;
-        stats.updated_sessions += a_stats.updated_sessions;
-    }
+    let stats = importer::sync_all(conn);
     match git::discover_repos(conn) {
         Ok(n) if n > 0 => eprintln!("repo discovery: +{n} new repos"),
         Err(e) => eprintln!("repo discovery failed: {e}"),
@@ -84,6 +73,8 @@ fn run_all_syncs(conn: &Connection) -> SyncStats {
         Err(e) => eprintln!("git sync failed: {e}"),
         _ => {}
     }
+    db::rebuild_fts_index(conn);
+    LAST_SYNC_MS.store(now_ms(), Ordering::SeqCst);
     stats
 }
 
@@ -96,9 +87,12 @@ pub async fn sync_now(app: tauri::AppHandle) -> Result<SyncStats, String> {
                 updated_sessions: 0,
             });
         };
+        app.emit("sync-started", true).ok();
         let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let conn = db::open_connection(&data_dir).map_err(|e| format!("db open failed: {e}"))?;
-        Ok(run_all_syncs(&conn))
+        let stats = run_all_syncs(&conn);
+        app.emit("sync-done", &stats).ok();
+        Ok(stats)
     })
     .await
     .map_err(|e| format!("Sync task failed: {e}"))?
@@ -617,6 +611,60 @@ pub fn get_timeline(days: u32, state: State<'_, AppState>) -> Result<TimelineDat
     let mut matched: HashSet<String> = HashSet::new();
     let mut sessions = Vec::new();
 
+    // Load all commits in the timeline window in a SINGLE query (eliminates N+1)
+    let mut commits_by_project: HashMap<String, Vec<Commit>> = HashMap::new();
+    {
+        let mut stmt_all_c = conn
+            .prepare(
+                "SELECT project_id, hash, message, author, committed_at_ms
+                 FROM commits
+                 WHERE committed_at_ms >= ?1
+                 ORDER BY committed_at_ms ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let all_c_rows = stmt_all_c
+            .query_map([since_ms - WINDOW_MS], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Commit {
+                        hash: r.get(1)?,
+                        message: r.get(2)?,
+                        author: r.get(3)?,
+                        committed_at_ms: r.get(4)?,
+                        project_name: None,
+                    },
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for (pid, commit) in all_c_rows.filter_map(|r| r.ok()) {
+            commits_by_project.entry(pid).or_default().push(commit);
+        }
+    }
+
+    // Load manual commit -> session link overrides in a single query
+    let mut manual_links: HashMap<String, String> = HashMap::new();
+    let mut commits_by_hash: HashMap<String, Commit> = HashMap::new();
+    if let Ok(mut stmt_l) =
+        conn.prepare("SELECT commit_hash, session_id FROM commit_session_links")
+    {
+        if let Ok(link_rows) = stmt_l.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        }) {
+            for (h, sid) in link_rows.filter_map(|r| r.ok()) {
+                manual_links.insert(h, sid);
+            }
+        }
+    }
+    if !manual_links.is_empty() {
+        for list in commits_by_project.values() {
+            for c in list {
+                if manual_links.contains_key(&c.hash) {
+                    commits_by_hash.insert(c.hash.clone(), c.clone());
+                }
+            }
+        }
+    }
+
     let rows = stmt
         .query_map([since_ms], |r| {
             let t0: i64 = r.get(16)?;
@@ -670,23 +718,46 @@ pub fn get_timeline(days: u32, state: State<'_, AppState>) -> Result<TimelineDat
 
     for row in rows.filter_map(|r| r.ok()) {
         let (_, project_id, session) = row;
-        let commits = git::in_window(
-            &conn,
-            &project_id,
-            session.started_at_ms - WINDOW_MS,
-            session.ended_at_ms + WINDOW_MS,
-        )
-        .unwrap_or_default();
-        for c in &commits {
-            matched.insert(c.hash.clone());
+        let win_start = session.started_at_ms - WINDOW_MS;
+        let win_end = session.ended_at_ms + WINDOW_MS;
+        let mut commits: Vec<Commit> = Vec::new();
+        let mut seen_hashes: HashSet<String> = HashSet::new();
+
+        // Include manually linked commits first
+        for (hash, target_sid) in &manual_links {
+            if target_sid == &session.id {
+                if let Some(c) = commits_by_hash.get(hash) {
+                    if seen_hashes.insert(c.hash.clone()) {
+                        matched.insert(c.hash.clone());
+                        commits.push(c.clone());
+                    }
+                }
+            }
         }
+
+        // Match commits from the same project within the session time window
+        if let Some(proj_commits) = commits_by_project.get(&project_id) {
+            for c in proj_commits {
+                if c.committed_at_ms < win_start {
+                    continue;
+                }
+                if c.committed_at_ms > win_end {
+                    break;
+                }
+                if let Some(override_sid) = manual_links.get(&c.hash) {
+                    if override_sid != &session.id {
+                        continue;
+                    }
+                }
+                if seen_hashes.insert(c.hash.clone()) {
+                    matched.insert(c.hash.clone());
+                    commits.push(c.clone());
+                }
+            }
+        }
+
         sessions.push(SessionWithCommits { session, commits });
     }
-
-    // WAIT: Notice a bug in the original codebase we just fixed on line above!
-    // Originally line 245 returned `(s.id, p.id, Session)` and destructured `let (project_id, _, session) = row;`
-    // which passed `session.id` as `project_id` into `git::in_window(&conn, &project_id, ...)`!!
-    // Fixing it to `let (_, project_id, session) = row;` now ACTUALLY matches git commits to sessions!!
 
     // standalone commits in the whole window
     let mut stmt_c = conn
@@ -774,12 +845,13 @@ pub fn get_timeline(days: u32, state: State<'_, AppState>) -> Result<TimelineDat
     })
 }
 
-/// Runs a background sync across all 4 harnesses (OpenCode, Claude Code, Pi, AGY) + Git.
+/// Runs a background sync across all registered harnesses + Git.
 pub fn spawn_sync(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let Some(_guard) = SyncGuard::try_acquire() else {
             return;
         };
+        app.emit("sync-started", true).ok();
         let result = (|| -> Result<SyncStats, String> {
             let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
             let conn =
@@ -791,4 +863,416 @@ pub fn spawn_sync(app: tauri::AppHandle) {
             Err(e) => app.emit("sync-error", e).ok(),
         };
     });
+}
+
+/// Runs a background sync only if at least `min_interval_ms` have elapsed since the last sync.
+pub fn spawn_sync_throttled(app: tauri::AppHandle, min_interval_ms: i64) {
+    let last = LAST_SYNC_MS.load(Ordering::SeqCst);
+    if last > 0 && now_ms().saturating_sub(last) < min_interval_ms {
+        return;
+    }
+    spawn_sync(app);
+}
+
+// ---------- Git settings & live dirty working tree status ----------
+
+#[tauri::command]
+pub fn get_git_settings(state: State<'_, AppState>) -> Result<GitSettings, String> {
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    Ok(GitSettings {
+        all_branches: git::all_branches_enabled(&conn),
+    })
+}
+
+#[tauri::command]
+pub fn set_git_settings(
+    settings: GitSettings,
+    state: State<'_, AppState>,
+) -> Result<GitSettings, String> {
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    git::set_all_branches_enabled(&conn, settings.all_branches);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub async fn get_repo_statuses(app: tauri::AppHandle) -> Result<Vec<RepoGitStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let projects: Vec<(String, String)> = {
+            let state = app.state::<AppState>();
+            let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT id, path FROM projects")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .filter_map(|r| r.ok())
+                .collect();
+            rows
+        };
+        Ok(git::collect_repo_statuses(&projects))
+    })
+    .await
+    .map_err(|e| format!("Repo status task failed: {e}"))?
+}
+
+// ---------- Manual commit <-> session links ----------
+
+#[tauri::command]
+pub fn link_commit_to_session(
+    commit_hash: String,
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    conn.execute(
+        "INSERT INTO commit_session_links(commit_hash, session_id, created_at_ms)
+         VALUES(?1, ?2, ?3)
+         ON CONFLICT(commit_hash) DO UPDATE SET session_id = excluded.session_id, created_at_ms = excluded.created_at_ms",
+        rusqlite::params![commit_hash.trim(), session_id.trim(), now_ms()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn unlink_commit_session(
+    commit_hash: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    conn.execute(
+        "DELETE FROM commit_session_links WHERE commit_hash = ?1",
+        [commit_hash.trim()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------- Report history, evidence preview & export ----------
+
+#[tauri::command]
+pub fn save_report_history(
+    title: String,
+    format: String,
+    from_ms: i64,
+    to_ms: i64,
+    content: String,
+    ai_enhanced: bool,
+    state: State<'_, AppState>,
+) -> Result<ReportHistoryItem, String> {
+    let now = now_ms();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let id = format!("rpt_{now:x}_{nanos:x}");
+    let clean_title = title.trim().to_string();
+    let clean_format = format.trim().to_string();
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    conn.execute(
+        "INSERT INTO reports_history(id, created_at_ms, title, format, from_ms, to_ms, content, ai_enhanced)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            id,
+            now,
+            clean_title,
+            clean_format,
+            from_ms,
+            to_ms,
+            content,
+            if ai_enhanced { 1 } else { 0 }
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(ReportHistoryItem {
+        id,
+        created_at_ms: now,
+        title: clean_title,
+        format: clean_format,
+        from_ms,
+        to_ms,
+        content,
+        ai_enhanced,
+    })
+}
+
+#[tauri::command]
+pub fn list_report_history(
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ReportHistoryItem>, String> {
+    let cap = limit.unwrap_or(40).min(200) as i64;
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, created_at_ms, title, format, from_ms, to_ms, content, ai_enhanced
+             FROM reports_history
+             ORDER BY created_at_ms DESC
+             LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+    let items = stmt
+        .query_map([cap], |r| {
+            Ok(ReportHistoryItem {
+                id: r.get(0)?,
+                created_at_ms: r.get(1)?,
+                title: r.get(2)?,
+                format: r.get(3)?,
+                from_ms: r.get(4)?,
+                to_ms: r.get(5)?,
+                content: r.get(6)?,
+                ai_enhanced: r.get::<_, i64>(7)? != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    Ok(items)
+}
+
+#[tauri::command]
+pub fn delete_report_history(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+    conn.execute("DELETE FROM reports_history WHERE id = ?1", [id.trim()])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn preview_report_evidence(
+    from_ms: i64,
+    to_ms: i64,
+    format: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (mut evidence, diff_commits) = {
+            let state = app.state::<AppState>();
+            let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+            let fmt = format.unwrap_or_else(|| "detailed".to_string());
+            let evidence = reports::build_ai_evidence(&conn, from_ms, to_ms)?;
+            let diff_commits = if fmt == "full_detailed" {
+                reports::collect_commits_for_diff(&conn, from_ms, to_ms)?
+            } else {
+                Vec::new()
+            };
+            (evidence, diff_commits)
+        };
+        if !diff_commits.is_empty() {
+            evidence.push_str(&reports::format_git_diff_evidence(&diff_commits));
+        }
+        Ok(evidence)
+    })
+    .await
+    .map_err(|e| format!("Evidence preview task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn export_report_file(
+    filename: String,
+    content: String,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    let safe_name: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let final_name = if safe_name.trim_matches('.').is_empty() {
+        "breadcrumbs-report.md".to_string()
+    } else if safe_name.ends_with(".md") || safe_name.ends_with(".txt") || safe_name.ends_with(".html") {
+        safe_name
+    } else {
+        format!("{safe_name}.md")
+    };
+    let dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = dir.join(final_name);
+    std::fs::write(&dest, content).map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+// ---------- SQLite backup, OS quick open & FTS5 search ----------
+
+#[tauri::command]
+pub async fn backup_diary_db(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let ts = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let dest = data_dir
+            .join("backups")
+            .join(format!("diary-backup-{ts}.db"));
+        let conn = db::open_connection(&data_dir).map_err(|e| format!("db open failed: {e}"))?;
+        db::backup_diary(&conn, &dest)?;
+        Ok(dest.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("Backup task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn open_path_in_os(path: String, app_mode: Option<String>) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err("Path does not exist".into());
+    }
+    let mode = app_mode.unwrap_or_else(|| "folder".into());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if mode == "vscode" {
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/C", "code", &target.to_string_lossy()])
+                .creation_flags(CREATE_NO_WINDOW);
+            cmd.spawn().map_err(|e| format!("Failed to open VS Code: {e}"))?;
+        } else if mode == "terminal" {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "cmd", "/K", "cd", "/D", &target.to_string_lossy()])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to open terminal: {e}"))?;
+        } else {
+            std::process::Command::new("explorer")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if mode == "vscode" {
+            std::process::Command::new("open")
+                .args(["-a", "Visual Studio Code", &target.to_string_lossy()])
+                .spawn()
+                .map_err(|e| format!("Failed to open VS Code: {e}"))?;
+        } else if mode == "terminal" {
+            std::process::Command::new("open")
+                .args(["-a", "Terminal", &target.to_string_lossy()])
+                .spawn()
+                .map_err(|e| format!("Failed to open Terminal: {e}"))?;
+        } else {
+            std::process::Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| format!("Failed to open Finder: {e}"))?;
+        }
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let bin = if mode == "vscode" { "code" } else { "xdg-open" };
+        std::process::Command::new(bin)
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open {bin}: {e}"))?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn search_diary(
+    query: String,
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<SearchResultItem>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cap = limit.unwrap_or(50).min(200) as i64;
+    let conn = state.0.lock().map_err(|_| "db lock poisoned".to_string())?;
+
+    // Try FTS5 prefix match first
+    let fts_tokens: Vec<String> = q
+        .split_whitespace()
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-').collect::<String>())
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect();
+
+    if !fts_tokens.is_empty() {
+        let match_expr = fts_tokens.join(" AND ");
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT kind, ref_id, title, body, project_name, timestamp_ms
+             FROM diary_fts
+             WHERE diary_fts MATCH ?1
+             ORDER BY timestamp_ms DESC
+             LIMIT ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params![match_expr, cap], |r| {
+                Ok(SearchResultItem {
+                    kind: r.get(0)?,
+                    id: r.get(1)?,
+                    title: r.get(2)?,
+                    subtitle: r.get(3)?,
+                    project_name: r.get(4)?,
+                    timestamp_ms: r.get(5)?,
+                })
+            }) {
+                let collected: Vec<SearchResultItem> = rows.filter_map(|r| r.ok()).collect();
+                if !collected.is_empty() {
+                    return Ok(collected);
+                }
+            }
+        }
+    }
+
+    // Fallback to LIKE query if FTS5 is empty/unavailable
+    let like_pat = format!("%{q}%");
+    let mut results = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT s.id, s.title, COALESCE(s.note, s.model_id, ''), p.name, s.ended_at_ms
+         FROM sessions s JOIN projects p ON p.id = s.project_id
+         WHERE s.title LIKE ?1 OR s.note LIKE ?1 OR p.name LIKE ?1
+         ORDER BY s.ended_at_ms DESC LIMIT ?2",
+    ) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![&like_pat, cap], |r| {
+            Ok(SearchResultItem {
+                kind: "session".into(),
+                id: r.get(0)?,
+                title: r.get(1)?,
+                subtitle: r.get(2)?,
+                project_name: r.get(3)?,
+                timestamp_ms: r.get(4)?,
+            })
+        }) {
+            results.extend(rows.filter_map(|r| r.ok()));
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT c.hash, c.message, COALESCE(c.author, ''), p.name, c.committed_at_ms
+         FROM commits c JOIN projects p ON p.id = c.project_id
+         WHERE c.message LIKE ?1 OR p.name LIKE ?1
+         ORDER BY c.committed_at_ms DESC LIMIT ?2",
+    ) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![&like_pat, cap], |r| {
+            Ok(SearchResultItem {
+                kind: "commit".into(),
+                id: r.get(0)?,
+                title: r.get(1)?,
+                subtitle: r.get(2)?,
+                project_name: r.get(3)?,
+                timestamp_ms: r.get(4)?,
+            })
+        }) {
+            results.extend(rows.filter_map(|r| r.ok()));
+        }
+    }
+    results.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+    results.truncate(cap as usize);
+    Ok(results)
 }

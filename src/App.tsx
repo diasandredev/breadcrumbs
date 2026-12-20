@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -10,357 +10,57 @@ import {
   type ConcretePaletteId,
   type PaletteId,
 } from "./pixelArt";
+import {
+  CommandPalette,
+  type PaletteAction,
+} from "./components/CommandPalette";
+import { ShareReportCardModal } from "./components/ShareReportCardModal";
+import type {
+  AgentStatus,
+  AiSettings,
+  Commit,
+  GitSettings,
+  HarnessFilter,
+  OpenBotAgent,
+  OpenBotDay,
+  OpenBotStatus,
+  OpenBotSummary,
+  ProjectInfo,
+  RangeId,
+  RepoGitStatus,
+  ReportFormat,
+  ReportHistoryItem,
+  Session,
+  SyncStats,
+  Tab,
+  TimelineData,
+  TodoItem,
+} from "./types";
+import {
+  addDays,
+  currentStreak,
+  effectiveDeliveryStatus,
+  endOfIsoWeek,
+  fmtDay,
+  fmtDur,
+  fmtRelative,
+  fmtShortDay,
+  fmtTime,
+  fmtTok,
+  fmtWeekTitle,
+  harnessMeta,
+  level,
+  MONTHS,
+  normalizeHarness,
+  obTotal,
+  parseYmd,
+  PROVIDER_DEFAULT_URLS,
+  sessionTouchedCode,
+  startOfIsoWeek,
+  VALID_PALETTES,
+  ymd,
+} from "./lib/format";
 import "./App.css";
-
-type Tab = "diary" | "tracker" | "projects" | "openbot" | "reports" | "settings";
-type HarnessFilter = "all" | "opencode" | "claude-code" | "pi" | "agy";
-type RangeId = "today" | "yesterday" | "week" | "lastWeek" | "last7" | "month";
-type ReportFormat = "standup" | "detailed" | "full_detailed";
-
-interface Commit {
-  hash: string;
-  message: string;
-  author?: string;
-  committedAtMs: number;
-  projectName?: string;
-}
-
-interface Session {
-  id: string;
-  projectName: string;
-  projectPath: string;
-  title: string;
-  agent?: string;
-  modelProvider?: string;
-  modelId?: string;
-  tokensInput: number;
-  tokensOutput: number;
-  tokensReasoning: number;
-  cost: number;
-  additions: number;
-  deletions: number;
-  filesChanged: number;
-  messageCount: number;
-  startedAtMs: number;
-  endedAtMs: number;
-  isMultiday: boolean;
-  daySpan: number;
-  startedDate: string;
-  endedDate: string;
-  note?: string;
-  status: string; // "auto" | "shipped" | "wip" | "blocked"
-  commits: Commit[];
-}
-
-interface TodoItem {
-  id: string;
-  day: string;
-  projectName: string;
-  title: string;
-  status: string; // "pending" | "done" | "skipped"
-  priority: string; // "high" | "normal"
-  linkedSessionId?: string;
-  createdAtMs: number;
-  completedAtMs?: number;
-}
-
-interface ProjectInfo {
-  id: string;
-  name: string;
-  path: string;
-  totalCommits: number;
-  lastCommitMs?: number;
-}
-
-interface TimelineData {
-  sessions: Session[];
-  standaloneCommits: Commit[];
-  todos: TodoItem[];
-  projects: ProjectInfo[];
-}
-
-interface SyncStats {
-  new_sessions: number;
-  updated_sessions: number;
-}
-
-interface AiSettings {
-  enabled: boolean;
-  provider: string; // "opencode_go" | "opencode_console" | "gateway" | "ollama"
-  url: string;
-  auth_mode: string; // "api_key" | "token_file" | "opencode_auto"
-  token_file?: string;
-  api_key?: string;
-  model: string;
-  reasoning?: string;
-}
-
-interface AgentStatus {
-  opencodeFound: boolean;
-  opencodePath: string;
-  opencodeHasLocalKey: boolean;
-  opencodeSessions: number;
-  claudeFound: boolean;
-  claudePath: string;
-  claudeSessions: number;
-  piFound: boolean;
-  piPath: string;
-  piSessions: number;
-  agyFound: boolean;
-  agyPath: string;
-  agySessions: number;
-  platform: string;
-}
-
-interface OpenBotDay {
-  day: string;
-  executions: number;
-  tokensUncachedInput: number;
-  tokensCachedInput: number;
-  tokensOutput: number;
-}
-
-interface OpenBotAgent {
-  id: string;
-  name: string;
-  title?: string | null;
-  executions: number;
-  tokensUncachedInput: number;
-  tokensCachedInput: number;
-  tokensOutput: number;
-  lastActivityMs?: number | null;
-}
-
-interface OpenBotModel {
-  provider: string;
-  model: string;
-  executions: number;
-  tokensUncachedInput: number;
-  tokensCachedInput: number;
-  tokensOutput: number;
-}
-
-interface OpenBotSummary {
-  found: boolean;
-  dbPath: string;
-  generatedAtMs: number;
-  rangeDays?: number | null;
-  executions: number;
-  conversations: number;
-  agents: number;
-  tokensUncachedInput: number;
-  tokensCachedInput: number;
-  tokensCacheCreation: number;
-  tokensOutput: number;
-  routinesSucceeded: number;
-  routinesCancelled: number;
-  routinesTotal: number;
-  firstActivityMs?: number | null;
-  lastActivityMs?: number | null;
-  activeDays: number;
-  daily: OpenBotDay[];
-  byAgent: OpenBotAgent[];
-  byModel: OpenBotModel[];
-}
-
-interface OpenBotStatus {
-  found: boolean;
-  dbPath: string;
-  defaultPath: string;
-  schemaOk: boolean;
-  error?: string | null;
-  automationRoots: string[];
-  treatAcpAsAutomation: boolean;
-}
-
-const VALID_PALETTES: PaletteId[] = [
-  "espresso",
-  "nordic",
-  "carbon",
-  "matcha",
-  "latte",
-  "auto",
-];
-
-const PROVIDER_DEFAULT_URLS: Record<string, string> = {
-  opencode_go: "https://opencode.ai/inference/go",
-  opencode_console: "https://opencode.ai/inference",
-  gateway: "",
-  ollama: "http://localhost:11434",
-};
-
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-
-function normalizeHarness(
-  agent?: string
-): "opencode" | "claude-code" | "pi" | "agy" {
-  if (agent === "claude-code") return "claude-code";
-  if (agent === "pi") return "pi";
-  if (agent === "agy") return "agy";
-  return "opencode";
-}
-
-function harnessMeta(agent?: string): {
-  key: "opencode" | "claude-code" | "pi" | "agy";
-  css: "oc" | "cc" | "pi" | "agy";
-  label: string;
-  short: string;
-} {
-  switch (normalizeHarness(agent)) {
-    case "claude-code":
-      return { key: "claude-code", css: "cc", label: "Claude Code", short: "CC" };
-    case "pi":
-      return { key: "pi", css: "pi", label: "Pi", short: "π" };
-    case "agy":
-      return { key: "agy", css: "agy", label: "AGY", short: "AGY" };
-    default:
-      return { key: "opencode", css: "oc", label: "OpenCode", short: "OC" };
-  }
-}
-
-function effectiveDeliveryStatus(
-  s: Session
-): "shipped" | "wip" | "blocked" | "ignored" {
-  if (s.status === "shipped") return "shipped";
-  if (s.status === "blocked") return "blocked";
-  if (s.status === "ignored") return "ignored";
-  if (s.status === "wip") return "wip";
-  return s.commits.length > 0 ? "shipped" : "wip";
-}
-
-function sessionTouchedCode(s: Session): boolean {
-  return s.filesChanged > 0 || s.additions + s.deletions > 0;
-}
-
-function ymd(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function parseYmd(s: string): Date {
-  const [y, m, d] = s.split("-").map(Number);
-  return new Date(y, m - 1, d);
-}
-
-function addDays(s: string, n: number): string {
-  const d = parseYmd(s);
-  d.setDate(d.getDate() + n);
-  return ymd(d);
-}
-
-function fmtDay(s: string): string {
-  return parseYmd(s).toLocaleDateString("en-US", {
-    weekday: "long",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function startOfIsoWeek(s: string): string {
-  const d = parseYmd(s);
-  const diffToMon = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() - diffToMon);
-  return ymd(d);
-}
-
-function endOfIsoWeek(monday: string): string {
-  return addDays(monday, 6);
-}
-
-function fmtShortDay(s: string): string {
-  return parseYmd(s).toLocaleDateString("en-US", {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function fmtWeekTitle(monday: string, sunday: string, todayYmd: string): string {
-  const thisMon = startOfIsoWeek(todayYmd);
-  const lastMon = addDays(thisMon, -7);
-  const prefix =
-    monday === thisMon
-      ? "This Week"
-      : monday === lastMon
-      ? "Last Week"
-      : "Week";
-  return `${prefix} · ${fmtShortDay(monday)} – ${fmtShortDay(sunday)}`;
-}
-
-function fmtTime(ms: number): string {
-  return new Date(ms).toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function fmtRelative(ms: number): string {
-  if (!ms) return "No activity";
-  const diff = Date.now() - ms;
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 2) return "Just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(ms).toLocaleDateString("en-US");
-}
-
-function fmtDur(ms: number): string {
-  const m = Math.max(0, Math.round(ms / 60000));
-  if (m < 60) return `${m}m`;
-  return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
-}
-
-function fmtTok(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-function obTotal(t: {
-  tokensUncachedInput: number;
-  tokensCachedInput: number;
-  tokensOutput: number;
-}): number {
-  return t.tokensUncachedInput + t.tokensCachedInput + t.tokensOutput;
-}
-
-function level(n: number): number {
-  if (n <= 0) return 0;
-  if (n <= 1) return 1;
-  if (n <= 3) return 2;
-  if (n <= 6) return 3;
-  return 4;
-}
-
-function currentStreak(counts: Record<string, number>): number {
-  let n = 0;
-  let cur = ymd(new Date());
-  if (!counts[cur]) cur = addDays(cur, -1);
-  while (counts[cur]) {
-    n++;
-    cur = addDays(cur, -1);
-  }
-  return n;
-}
 
 export function App(): JSX.Element {
   const [tab, setTab] = useState<Tab>("diary");
@@ -379,6 +79,10 @@ export function App(): JSX.Element {
   const [hiddenProjects, setHiddenProjects] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncToast, setSyncToast] = useState<string>("");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [repoStatuses, setRepoStatuses] = useState<
+    Record<string, RepoGitStatus>
+  >({});
   const [selectedDay, setSelectedDay] = useState<string>(ymd(new Date()));
   const [diaryScope, setDiaryScope] = useState<"day" | "week">("day");
   const [projectFilter, setProjectFilter] = useState<string>("");
@@ -460,21 +164,43 @@ export function App(): JSX.Element {
     }
   }
 
+  async function refreshRepoStatuses() {
+    try {
+      const list = await invoke<RepoGitStatus[]>("get_repo_statuses");
+      const map: Record<string, RepoGitStatus> = {};
+      for (const st of list) {
+        map[st.projectId] = st;
+      }
+      setRepoStatuses(map);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   useEffect(() => {
     load();
-    let unlisten: (() => void) | undefined;
-    listen("sync-done", () => load()).then((fn) => (unlisten = fn));
+    refreshRepoStatuses();
+    let unlistenDone: (() => void) | undefined;
+    let unlistenStart: (() => void) | undefined;
+    listen("sync-started", () => setSyncing(true)).then(
+      (fn) => (unlistenStart = fn)
+    );
+    listen("sync-done", () => {
+      setSyncing(false);
+      load();
+      refreshRepoStatuses();
+    }).then((fn) => (unlistenDone = fn));
 
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setTab("diary");
-        setTimeout(() => searchRef.current?.focus(), 30);
+        setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      unlisten?.();
+      unlistenDone?.();
+      unlistenStart?.();
       window.removeEventListener("keydown", onKey);
     };
   }, []);
@@ -1103,11 +829,15 @@ export function App(): JSX.Element {
           <ProjectsAndHarnessesView
             sessions={allSessions}
             projects={allProjects}
+            repoStatuses={repoStatuses}
             standaloneCommits={standaloneCommits}
             todos={allTodos}
             hiddenProjects={hiddenProjects}
             onSetProjectHidden={handleSetProjectHidden}
-            onWorkspacesChanged={load}
+            onWorkspacesChanged={() => {
+              load();
+              refreshRepoStatuses();
+            }}
             onSelectProject={(p) => {
               setProjectFilter(p);
               setTab("diary");
@@ -1119,16 +849,114 @@ export function App(): JSX.Element {
           <OpenBotView onOpenSettings={() => setTab("settings")} />
         )}
 
-        {tab === "reports" && <ReportsStudio />}
+        {tab === "reports" && (
+          <ReportsStudio sessions={activeSessions} projects={projectNames} />
+        )}
 
         {tab === "settings" && (
           <SettingsView
             palette={palette}
             onSelectPalette={setPalette}
-            onWorkspacesChanged={load}
+            onWorkspacesChanged={() => {
+              load();
+              refreshRepoStatuses();
+            }}
           />
         )}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        actions={useMemo<PaletteAction[]>(() => {
+          const base: PaletteAction[] = [
+            {
+              id: "nav-diary",
+              group: "Navigate",
+              label: "Journal",
+              hint: "Timeline & Heatmap",
+              run: () => setTab("diary"),
+            },
+            {
+              id: "nav-tracker",
+              group: "Navigate",
+              label: "Tasks & AI Triage",
+              run: () => setTab("tracker"),
+            },
+            {
+              id: "nav-projects",
+              group: "Navigate",
+              label: "Projects & Repos",
+              hint: "Live Git status",
+              run: () => setTab("projects"),
+            },
+            {
+              id: "nav-openbot",
+              group: "Navigate",
+              label: "OpenBot Ledger",
+              run: () => setTab("openbot"),
+            },
+            {
+              id: "nav-reports",
+              group: "Navigate",
+              label: "Reports Studio",
+              hint: "Standup / History / Share Card",
+              run: () => setTab("reports"),
+            },
+            {
+              id: "nav-settings",
+              group: "Navigate",
+              label: "Settings",
+              run: () => setTab("settings"),
+            },
+            {
+              id: "act-search",
+              group: "Action",
+              label: "Focus Diary Search",
+              run: () => {
+                setTab("diary");
+                setTimeout(() => searchRef.current?.focus(), 30);
+              },
+            },
+            {
+              id: "act-sync",
+              group: "Action",
+              label: "Sync All Harnesses & Git",
+              run: () => {
+                sync();
+                refreshRepoStatuses();
+              },
+            },
+            {
+              id: "act-backup",
+              group: "Action",
+              label: "Backup diary.db (SQLite VACUUM INTO)",
+              run: () => {
+                invoke<string>("backup_diary_db")
+                  .then((path) => {
+                    setSyncToast(`✓ Backup saved`);
+                    console.info("Backup saved:", path);
+                    setTimeout(() => setSyncToast(""), 3200);
+                  })
+                  .catch((e) => console.error(e));
+              },
+            },
+          ];
+          const projActions: PaletteAction[] = projectNames
+            .slice(0, 12)
+            .map((name) => ({
+              id: `proj-${name}`,
+              group: "Project",
+              label: name,
+              hint: "Filter Journal",
+              run: () => {
+                setProjectFilter(name);
+                setTab("diary");
+              },
+            }));
+          return [...base, ...projActions];
+        }, [projectNames, sync])}
+      />
     </div>
   );
 }
@@ -2513,6 +2341,7 @@ function AccomplishmentTrackerView({
 function ProjectsAndHarnessesView({
   sessions,
   projects,
+  repoStatuses,
   standaloneCommits,
   todos,
   hiddenProjects,
@@ -2522,6 +2351,7 @@ function ProjectsAndHarnessesView({
 }: {
   sessions: Session[];
   projects: ProjectInfo[];
+  repoStatuses: Record<string, RepoGitStatus>;
   standaloneCommits: Commit[];
   todos: TodoItem[];
   hiddenProjects: string[];
@@ -2934,15 +2764,72 @@ function ProjectsAndHarnessesView({
                 <div class="px-repo-col-main">
                   <div class="px-repo-name-line">
                     <strong class="px-repo-row-name">{info.name}</strong>
+                    {(() => {
+                      const proj = projects.find(
+                        (p) => p.name.toLowerCase() === info.name.toLowerCase()
+                      );
+                      const st = proj ? repoStatuses[proj.id] : undefined;
+                      if (!st) return null;
+                      const totalDirty = st.dirtyFiles + st.untrackedFiles;
+                      return (
+                        <>
+                          {st.branch && (
+                            <span class="px-git-branch-pill">{st.branch}</span>
+                          )}
+                          {totalDirty > 0 && (
+                            <span
+                              class="px-prio-tag"
+                              title={`${st.dirtyFiles} modified, ${st.untrackedFiles} untracked`}
+                            >
+                              {totalDirty} DIRTY
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                     {info.pendingTasks > 0 && (
                       <span class="px-prio-tag">
                         {info.pendingTasks} PENDING
                       </span>
                     )}
                   </div>
-                  <span class="px-repo-path" title={info.path}>
-                    {info.path}
-                  </span>
+                  <div class="px-repo-path-row">
+                    <span class="px-repo-path" title={info.path}>
+                      {info.path}
+                    </span>
+                    {info.path && (
+                      <span class="px-repo-quick-actions">
+                        <button
+                          type="button"
+                          class="px-mini-btn"
+                          title="Open folder"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            invoke("open_path_in_os", {
+                              path: info.path,
+                              appMode: "folder",
+                            }).catch(console.error);
+                          }}
+                        >
+                          DIR
+                        </button>
+                        <button
+                          type="button"
+                          class="px-mini-btn"
+                          title="Open in VS Code"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            invoke("open_path_in_os", {
+                              path: info.path,
+                              appMode: "vscode",
+                            }).catch(console.error);
+                          }}
+                        >
+                          CODE
+                        </button>
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div class="px-repo-col-status">
@@ -3227,7 +3114,13 @@ function loadPersistedReports(): PersistedReportsState {
   };
 }
 
-function ReportsStudio(): JSX.Element {
+function ReportsStudio({
+  sessions,
+  projects,
+}: {
+  sessions: Session[];
+  projects: string[];
+}): JSX.Element {
   const initial = useRef<PersistedReportsState>(loadPersistedReports()).current;
   const [range, setRange] = useState<RangeId>(initial.range);
   const [format, setFormat] = useState<ReportFormat>(initial.format);
@@ -3242,6 +3135,13 @@ function ReportsStudio(): JSX.Element {
   const [reportLang, setReportLang] = useState<ReportLang>(initial.reportLang);
   const [reportTone, setReportTone] = useState<ReportTone>(initial.reportTone);
   const [aiInstructions, setAiInstructions] = useState(initial.aiInstructions);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<ReportHistoryItem[]>([]);
+  const [statusNotice, setStatusNotice] = useState("");
+  const [payloadOpen, setPayloadOpen] = useState(false);
+  const [payloadText, setPayloadText] = useState("");
+  const [payloadLoading, setPayloadLoading] = useState(false);
+  const [cardOpen, setCardOpen] = useState(false);
 
   const draftKey = `${range}:${format}`;
   const activeDraft = drafts[draftKey];
@@ -3550,6 +3450,84 @@ function ReportsStudio(): JSX.Element {
               )}
               <button
                 type="button"
+                class="px-key-btn"
+                title="Save report snapshot to history"
+                onClick={async () => {
+                  try {
+                    const b = boundsForRange(range);
+                    await invoke("save_report_history", {
+                      title: b.title,
+                      format,
+                      fromMs: b.from,
+                      toMs: b.to,
+                      content: report,
+                      aiEnhanced: isAiRefined,
+                    });
+                    setStatusNotice("✓ Saved to history");
+                    setTimeout(() => setStatusNotice(""), 2400);
+                    if (historyOpen) {
+                      const items = await invoke<ReportHistoryItem[]>(
+                        "list_report_history",
+                        { limit: 30 }
+                      );
+                      setHistoryItems(items);
+                    }
+                  } catch (e) {
+                    setStatusNotice(String(e));
+                  }
+                }}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                class={`px-key-btn ${historyOpen ? "active" : ""}`}
+                onClick={async () => {
+                  const next = !historyOpen;
+                  setHistoryOpen(next);
+                  if (next) {
+                    const items = await invoke<ReportHistoryItem[]>(
+                      "list_report_history",
+                      { limit: 30 }
+                    ).catch(() => [] as ReportHistoryItem[]);
+                    setHistoryItems(items);
+                  }
+                }}
+              >
+                History
+              </button>
+              <button
+                type="button"
+                class="px-key-btn"
+                title="Export Markdown file to Downloads"
+                onClick={async () => {
+                  try {
+                    const fname = `breadcrumbs-${range}-${format}-${new Date()
+                      .toISOString()
+                      .slice(0, 10)}.md`;
+                    await invoke<string>("export_report_file", {
+                      filename: fname,
+                      content: report,
+                    });
+                    setStatusNotice("✓ Exported .md");
+                    setTimeout(() => setStatusNotice(""), 2600);
+                  } catch (e) {
+                    setStatusNotice(String(e));
+                  }
+                }}
+              >
+                Export
+              </button>
+              <button
+                type="button"
+                class="px-key-btn"
+                title="Generate shareable PNG report card"
+                onClick={() => setCardOpen(true)}
+              >
+                Card
+              </button>
+              <button
+                type="button"
                 class="px-btn-brand"
                 onClick={copyMarkdown}
               >
@@ -3557,6 +3535,56 @@ function ReportsStudio(): JSX.Element {
               </button>
             </div>
           </div>
+          {statusNotice && (
+            <div class="px-hint" style={{ padding: "4px 12px" }}>
+              {statusNotice}
+            </div>
+          )}
+          {historyOpen && (
+            <div class="px-report-history-drawer">
+              {historyItems.length === 0 ? (
+                <div class="px-hint">No saved reports yet. Click Save to keep a snapshot.</div>
+              ) : (
+                historyItems.map((h) => (
+                  <div key={h.id} class="px-history-row">
+                    <div>
+                      <strong>{h.title}</strong>
+                      <span class="px-hint">
+                        {" "}
+                        · {h.format} · {h.aiEnhanced ? "AI" : "Base"} ·{" "}
+                        {fmtRelative(h.createdAtMs)}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px" }}>
+                      <button
+                        type="button"
+                        class="px-mini-btn"
+                        onClick={() => {
+                          updateReportDraft(h.content);
+                          setViewMode("preview");
+                          setHistoryOpen(false);
+                        }}
+                      >
+                        Load
+                      </button>
+                      <button
+                        type="button"
+                        class="px-mini-btn"
+                        onClick={async () => {
+                          await invoke("delete_report_history", { id: h.id });
+                          setHistoryItems((prev) =>
+                            prev.filter((item) => item.id !== h.id)
+                          );
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
 
           {isFullDetailed && !isAiRefined && (
             <div class="px-deep-banner">
@@ -3674,6 +3702,33 @@ function ReportsStudio(): JSX.Element {
 
             <button
               type="button"
+              class="px-key-btn"
+              style={{ width: "100%" }}
+              disabled={payloadLoading}
+              onClick={async () => {
+                setPayloadLoading(true);
+                try {
+                  const b = boundsForRange(range);
+                  const ev = await invoke<string>("preview_report_evidence", {
+                    fromMs: b.from,
+                    toMs: b.to,
+                    format,
+                  });
+                  setPayloadText(ev);
+                  setPayloadOpen(true);
+                } catch (e) {
+                  setPayloadText(String(e));
+                  setPayloadOpen(true);
+                } finally {
+                  setPayloadLoading(false);
+                }
+              }}
+            >
+              {payloadLoading ? "LOADING PAYLOAD..." : "Inspect AI Payload"}
+            </button>
+
+            <button
+              type="button"
               class="px-btn-brand px-refine-full-btn"
               onClick={enhance}
               disabled={enhancing}
@@ -3689,6 +3744,70 @@ function ReportsStudio(): JSX.Element {
           </div>
         </aside>
       </div>
+
+      {payloadOpen && (
+        <div
+          class="cmd-palette-backdrop"
+          onClick={() => setPayloadOpen(false)}
+        >
+          <div
+            class="share-card-modal"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Inspect AI Payload"
+          >
+            <div class="share-card-head">
+              <span>AI Evidence Payload ({payloadText.length} chars)</span>
+              <button
+                type="button"
+                class="btn-ghost"
+                onClick={() => setPayloadOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <pre class="payload-preview-pre">
+              {payloadText || "(Empty evidence block)"}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      <ShareReportCardModal
+        open={cardOpen}
+        onClose={() => setCardOpen(false)}
+        stats={(() => {
+          const b = boundsForRange(range);
+          const inRange = sessions.filter(
+            (s) => s.endedAtMs >= b.from && s.endedAtMs <= b.to
+          );
+          const commitsCount = inRange.reduce(
+            (acc, s) => acc + s.commits.length,
+            0
+          );
+          const shippedCount = inRange.filter(
+            (s) => effectiveDeliveryStatus(s) === "shipped"
+          ).length;
+          const totalTokens = inRange.reduce(
+            (acc, s) =>
+              acc + s.tokensInput + s.tokensOutput + s.tokensReasoning,
+            0
+          );
+          const activeRepos = Array.from(
+            new Set(inRange.map((s) => s.projectName))
+          );
+          return {
+            title: b.title,
+            rangeLabel: `${format.toUpperCase()} · ${reportLang.toUpperCase()}`,
+            sessions: inRange.length,
+            commits: commitsCount,
+            shipped: shippedCount,
+            tokensLabel: fmtTok(totalTokens),
+            projects: activeRepos.length > 0 ? activeRepos : projects,
+          };
+        })()}
+      />
     </div>
   );
 }
@@ -4220,6 +4339,8 @@ function SettingsView({
   const [treatAcp, setTreatAcp] = useState<boolean>(false);
   const [autostart, setAutostart] = useState<boolean>(false);
   const [autostartBusy, setAutostartBusy] = useState<boolean>(false);
+  const [allBranches, setAllBranches] = useState<boolean>(false);
+  const [backupMsg, setBackupMsg] = useState<string>("");
 
   useEffect(() => {
     invoke<AiSettings>("get_settings")
@@ -4233,6 +4354,9 @@ function SettingsView({
       .catch((e) => console.error(e));
     invoke<boolean>("get_autostart_enabled")
       .then(setAutostart)
+      .catch((e) => console.error(e));
+    invoke<GitSettings>("get_git_settings")
+      .then((gs) => setAllBranches(gs.allBranches))
       .catch((e) => console.error(e));
     invoke<OpenBotStatus>("get_openbot_status")
       .then((st) => {
@@ -4486,6 +4610,63 @@ function SettingsView({
             />
             <span>{autostartBusy ? "SAVING..." : autostart ? "ON" : "OFF"}</span>
           </label>
+        </div>
+
+        <div class="px-agent-row">
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "13px" }}>
+              Scan all Git branches (--all)
+            </div>
+            <span class="px-hint">
+              Includes commits from parallel feature branches and worktrees
+              during Git sync.
+            </span>
+          </div>
+          <label class="px-check-toggle" style={{ flexShrink: 0 }}>
+            <input
+              type="checkbox"
+              checked={allBranches}
+              onChange={async (e) => {
+                const next = (e.target as HTMLInputElement).checked;
+                setAllBranches(next);
+                try {
+                  await invoke("set_git_settings", {
+                    settings: { allBranches: next },
+                  });
+                } catch (err) {
+                  console.error(err);
+                }
+              }}
+            />
+            <span>{allBranches ? "ON" : "OFF"}</span>
+          </label>
+        </div>
+
+        <div class="px-agent-row">
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "13px" }}>
+              Backup local diary database
+            </div>
+            <span class="px-hint">
+              {backupMsg ||
+                "Creates a consistent SQLite snapshot (VACUUM INTO) inside your app data backups folder."}
+            </span>
+          </div>
+          <button
+            type="button"
+            class="px-key-btn"
+            style={{ flexShrink: 0 }}
+            onClick={async () => {
+              try {
+                const dest = await invoke<string>("backup_diary_db");
+                setBackupMsg(`✓ Saved to ${dest}`);
+              } catch (err) {
+                setBackupMsg(`Failed: ${String(err)}`);
+              }
+            }}
+          >
+            BACKUP DB
+          </button>
         </div>
       </section>
 

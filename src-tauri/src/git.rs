@@ -6,7 +6,7 @@ use std::process::Command;
 use rusqlite::Connection;
 
 use crate::db;
-use crate::models::Commit;
+use crate::models::{Commit, RepoGitStatus};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -203,48 +203,152 @@ fn register_repo(diary: &Connection, path: &Path, now_ms: i64) -> bool {
     }
 }
 
+/// Whether Git commit sync should scan all branches (`--all`) or only HEAD.
+pub fn all_branches_enabled(conn: &Connection) -> bool {
+    db::get_state(conn, "git_all_branches").as_deref() == Some("1")
+}
+
+/// Saves the `git_all_branches` toggle and invalidates mtime caches so the next sync re-scans.
+pub fn set_all_branches_enabled(conn: &Connection, enabled: bool) {
+    db::set_state(conn, "git_all_branches", if enabled { "1" } else { "0" });
+    let _ = conn.execute("DELETE FROM sync_state WHERE key LIKE 'git_sig_%'", []);
+}
+
+/// Lightweight fingerprint of a repo's `.git` HEAD/logs mtimes to skip redundant `git log` calls.
+fn repo_head_sig(repo: &Path, all_branches: bool) -> Option<String> {
+    let git_dir = repo.join(".git");
+    if !git_dir.exists() {
+        return None;
+    }
+    let mtime = |p: PathBuf| -> u64 {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .and_then(|t| {
+                t.duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "epoch"))
+            })
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    };
+    let head = mtime(git_dir.join("HEAD"));
+    let logs = mtime(git_dir.join("logs").join("HEAD"));
+    let packed = mtime(git_dir.join("packed-refs"));
+    let mode = if all_branches { "all" } else { "head" };
+    Some(format!("{mode}:{head}:{logs}:{packed}"))
+}
+
 /// Fetch recent commits for every known project and upsert them into the
-/// diary. Missing dirs or non-repos are skipped silently.
+/// diary using mtime caching, incremental `--since`, parallel `git log`,
+/// and batched SQLite transactions.
 pub fn sync_projects(diary: &Connection) -> Result<u32, String> {
+    let all_branches = all_branches_enabled(diary);
     let mut stmt = diary
-        .prepare("SELECT id, path FROM projects")
+        .prepare(
+            "SELECT p.id, p.path, MAX(c.committed_at_ms)
+             FROM projects p
+             LEFT JOIN commits c ON c.project_id = p.id
+             GROUP BY p.id",
+        )
         .map_err(|e| e.to_string())?;
-    let projects: Vec<(String, String)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+    let projects: Vec<(String, String, Option<i64>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .collect();
 
-    let mut total = 0u32;
-    for (project_id, path) in &projects {
-        let commits = match log_recent(Path::new(path), 300) {
-            Ok(c) => c,
-            Err(_) => continue,
+    // Filter down to repos whose HEAD/logs mtime changed since last sync
+    let mut to_scan: Vec<(String, PathBuf, Option<i64>, String)> = Vec::new();
+    for (project_id, path, max_ms) in projects {
+        let p = PathBuf::from(&path);
+        let Some(sig) = repo_head_sig(&p, all_branches) else {
+            continue;
         };
-        for c in commits {
-            let inserted = diary
-                .execute(
-                    "INSERT OR IGNORE INTO commits(hash, project_id, message, author, committed_at_ms)
-                     VALUES(?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![c.hash, project_id, c.message, c.author, c.committed_at_ms],
-                )
-                .map_err(|e| e.to_string())?;
-            total += inserted as u32;
+        let sig_key = format!("git_sig_{project_id}");
+        if max_ms.is_some() && db::get_state(diary, &sig_key).as_deref() == Some(sig.as_str()) {
+            continue;
         }
+        // Overlap by 24h on incremental sync to tolerate rebases / clock skew
+        let since_secs = max_ms.map(|ms| (ms / 1000).saturating_sub(86_400));
+        to_scan.push((project_id, p, since_secs, sig));
     }
+
+    if to_scan.is_empty() {
+        return Ok(0);
+    }
+
+    // Execute `git log` in parallel batches of up to 4 repos
+    let mut total = 0u32;
+    for chunk in to_scan.chunks(4) {
+        let results: Vec<(String, String, Result<Vec<Commit>, String>)> =
+            std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(project_id, p, since_secs, sig)| {
+                        let pid = project_id.clone();
+                        let sig_c = sig.clone();
+                        let path = p.clone();
+                        let since = *since_secs;
+                        s.spawn(move || {
+                            let res = log_recent(&path, 300, since, all_branches);
+                            (pid, sig_c, res)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+
+        let tx = diary.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (project_id, sig, res) in results {
+            let Ok(commits) = res else {
+                continue;
+            };
+            {
+                let mut insert = tx
+                    .prepare_cached(
+                        "INSERT OR IGNORE INTO commits(hash, project_id, message, author, committed_at_ms)
+                         VALUES(?1, ?2, ?3, ?4, ?5)",
+                    )
+                    .map_err(|e| e.to_string())?;
+                for c in commits {
+                    let inserted = insert
+                        .execute(rusqlite::params![
+                            c.hash,
+                            project_id,
+                            c.message,
+                            c.author,
+                            c.committed_at_ms
+                        ])
+                        .map_err(|e| e.to_string())?;
+                    total += inserted as u32;
+                }
+            }
+            db::set_state(&tx, &format!("git_sig_{project_id}"), &sig);
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+
     Ok(total)
 }
 
-fn log_recent(repo: &Path, limit: u32) -> Result<Vec<Commit>, String> {
+fn log_recent(
+    repo: &Path,
+    limit: u32,
+    since_secs: Option<i64>,
+    all_branches: bool,
+) -> Result<Vec<Commit>, String> {
     if !repo.join(".git").exists() {
         return Err("not a git repository".into());
     }
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).args([
-        "log",
-        &format!("-n{limit}"),
-        "--pretty=format:%H%x1f%an%x1f%at%x1f%s",
-    ]);
+    cmd.arg("-C").arg(repo).arg("log");
+    if all_branches {
+        cmd.arg("--all");
+    }
+    cmd.arg(format!("-n{limit}"));
+    if let Some(secs) = since_secs {
+        cmd.arg(format!("--since={secs}"));
+    }
+    cmd.arg("--pretty=format:%H%x1f%an%x1f%at%x1f%s");
 
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
@@ -273,6 +377,81 @@ fn log_recent(repo: &Path, limit: u32) -> Result<Vec<Commit>, String> {
         });
     }
     Ok(commits)
+}
+
+/// Inspects a repo's current branch and uncommitted/untracked file counts.
+pub fn repo_git_status(project_id: &str, repo: &Path) -> RepoGitStatus {
+    let empty = RepoGitStatus {
+        project_id: project_id.to_string(),
+        branch: None,
+        dirty_files: 0,
+        untracked_files: 0,
+    };
+    if !repo.join(".git").exists() {
+        return empty;
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(repo)
+        .args(["status", "--porcelain", "--branch"]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let Ok(out) = cmd.output() else {
+        return empty;
+    };
+    if !out.status.success() {
+        return empty;
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut branch: Option<String> = None;
+    let mut dirty = 0u32;
+    let mut untracked = 0u32;
+
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("## ") {
+            let clean = rest.split("...").next().unwrap_or(rest).trim();
+            if !clean.is_empty() && clean != "HEAD (no branch)" {
+                branch = Some(clean.to_string());
+            } else if clean.starts_with("HEAD") {
+                branch = Some("detached".into());
+            }
+            continue;
+        }
+        if line.starts_with("?? ") {
+            untracked += 1;
+        } else if line.len() >= 2 {
+            dirty += 1;
+        }
+    }
+
+    RepoGitStatus {
+        project_id: project_id.to_string(),
+        branch,
+        dirty_files: dirty,
+        untracked_files: untracked,
+    }
+}
+
+/// Collects live branch and dirty working tree status for all known projects in parallel.
+pub fn collect_repo_statuses(projects: &[(String, String)]) -> Vec<RepoGitStatus> {
+    let mut all = Vec::with_capacity(projects.len());
+    for chunk in projects.chunks(6) {
+        let batch: Vec<RepoGitStatus> = std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|(id, path)| {
+                    let id = id.clone();
+                    let p = PathBuf::from(path);
+                    s.spawn(move || repo_git_status(&id, &p))
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        all.extend(batch);
+    }
+    all
 }
 
 /// Returns commit body, file stat summary, and a bounded unified diff excerpt for AI deep analysis.

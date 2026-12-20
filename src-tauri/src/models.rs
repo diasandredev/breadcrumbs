@@ -28,7 +28,7 @@ pub struct Session {
     pub status: String, // "auto" | "shipped" | "wip" | "blocked"
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SyncStats {
     pub new_sessions: u32,
     pub updated_sessions: u32,
@@ -75,6 +75,45 @@ pub struct ProjectInfo {
     pub path: String,
     pub total_commits: i64,
     pub last_commit_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitSettings {
+    pub all_branches: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoGitStatus {
+    pub project_id: String,
+    pub branch: Option<String>,
+    pub dirty_files: u32,
+    pub untracked_files: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportHistoryItem {
+    pub id: String,
+    pub created_at_ms: i64,
+    pub title: String,
+    pub format: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub content: String,
+    pub ai_enhanced: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultItem {
+    pub kind: String, // "session" | "commit" | "note"
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub project_name: String,
+    pub timestamp_ms: i64,
 }
 
 #[derive(Debug, Serialize)]

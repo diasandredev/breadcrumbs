@@ -4,6 +4,7 @@ pub mod claude;
 pub mod commands;
 pub mod db;
 pub mod git;
+pub mod importer;
 pub mod models;
 pub mod openbot;
 pub mod opencode;
@@ -154,7 +155,7 @@ fn show_panel(app: &AppHandle) {
             }
             window.show().ok();
             window.set_focus().ok();
-            commands::spawn_sync(app.clone());
+            commands::spawn_sync_throttled(app.clone(), 60_000);
         }
         Err(e) => eprintln!("failed to create panel: {e}"),
     }
@@ -221,9 +222,13 @@ pub fn run() {
                 false,
             );
 
-            TrayIconBuilder::with_id(TRAY_ID)
-                .icon(tray_icon)
-                .icon_as_template(is_template)
+            let tray_builder = TrayIconBuilder::with_id(TRAY_ID);
+            let tray_builder = if is_template {
+                tray_builder.icon_templated(tray_icon)
+            } else {
+                tray_builder.icon(tray_icon)
+            };
+            tray_builder
                 .tooltip("Breadcrumbs")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -302,7 +307,20 @@ pub fn run() {
             commands::get_hidden_projects,
             commands::set_project_hidden,
             commands::get_autostart_enabled,
-            commands::set_autostart_enabled
+            commands::set_autostart_enabled,
+            commands::get_git_settings,
+            commands::set_git_settings,
+            commands::get_repo_statuses,
+            commands::link_commit_to_session,
+            commands::unlink_commit_session,
+            commands::save_report_history,
+            commands::list_report_history,
+            commands::delete_report_history,
+            commands::preview_report_evidence,
+            commands::export_report_file,
+            commands::backup_diary_db,
+            commands::open_path_in_os,
+            commands::search_diary
         ])
         .on_window_event(|window, event| {
             if window.label() == PANEL_LABEL {

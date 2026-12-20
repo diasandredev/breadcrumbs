@@ -42,11 +42,31 @@ CREATE TABLE IF NOT EXISTS commits (
 );
 
 CREATE INDEX IF NOT EXISTS commits_time_idx ON commits(committed_at_ms);
+CREATE INDEX IF NOT EXISTS commits_project_time_idx ON commits(project_id, committed_at_ms);
 
 CREATE TABLE IF NOT EXISTS sync_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS commit_session_links (
+    commit_hash TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reports_history (
+    id TEXT PRIMARY KEY,
+    created_at_ms INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    format TEXT NOT NULL,
+    from_ms INTEGER NOT NULL,
+    to_ms INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    ai_enhanced INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS reports_history_created_idx ON reports_history(created_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS todos (
     id TEXT PRIMARY KEY,
@@ -109,7 +129,56 @@ pub fn open_diary(app_data_dir: &Path) -> Result<Connection, rusqlite::Error> {
         set_state(&conn, "migration_v4_opencode_v2_titles", "1");
     }
 
+    // Best-effort FTS5 virtual table for instant full-text search (ignored if FTS5 is absent)
+    let _ = conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS diary_fts USING fts5(
+            kind, ref_id UNINDEXED, project_name, title, body, timestamp_ms UNINDEXED
+        );",
+    );
+
     Ok(conn)
+}
+
+/// Rebuilds the lightweight FTS5 search index when FTS5 is available.
+pub fn rebuild_fts_index(conn: &Connection) {
+    let has_fts: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='diary_fts'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|c| c > 0)
+        .unwrap_or(false);
+    if !has_fts {
+        return;
+    }
+    let _ = conn.execute("DELETE FROM diary_fts", []);
+    let _ = conn.execute(
+        "INSERT INTO diary_fts(kind, ref_id, project_name, title, body, timestamp_ms)
+         SELECT 'session', s.id, p.name, s.title, COALESCE(s.note, '') || ' ' || COALESCE(s.model_id, ''), s.ended_at_ms
+         FROM sessions s JOIN projects p ON p.id = s.project_id",
+        [],
+    );
+    let _ = conn.execute(
+        "INSERT INTO diary_fts(kind, ref_id, project_name, title, body, timestamp_ms)
+         SELECT 'commit', c.hash, p.name, c.message, COALESCE(c.author, ''), c.committed_at_ms
+         FROM commits c JOIN projects p ON p.id = c.project_id",
+        [],
+    );
+}
+
+/// Creates a consistent online backup of diary.db using SQLite's VACUUM INTO.
+pub fn backup_diary(conn: &Connection, dest_path: &Path) -> Result<(), String> {
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if dest_path.exists() {
+        std::fs::remove_file(dest_path).map_err(|e| e.to_string())?;
+    }
+    let dest_str = dest_path.to_string_lossy().replace('\'', "''");
+    conn.execute(&format!("VACUUM INTO '{dest_str}'"), [])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub fn get_state(conn: &Connection, key: &str) -> Option<String> {
