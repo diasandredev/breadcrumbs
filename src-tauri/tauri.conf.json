@@ -30,7 +30,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_YOUR_TAURI_SIGNER_PUBKEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdBQzBFMUUxNkZBNjUzMUYKUldRZlU2WnY0ZUhBZWxmbm1pOFZHZ2dtWDRCb0xwbXQxem45WUxnKzJRbXRVcGJXbFlwV01MODUK",
       "endpoints": [
         "https://github.com/diasandredev/breadcrumbs/releases/latest/download/latest.json"
       ]
