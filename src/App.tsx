@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 import {
   AgentPixelIcon,
   SteamingCoffeeMug,
@@ -58,6 +59,7 @@ export function App(): JSX.Element {
   );
 
   const [data, setData] = useState<TimelineData | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("");
   const [hiddenProjects, setHiddenProjects] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncToast, setSyncToast] = useState<string>("");
@@ -166,6 +168,9 @@ export function App(): JSX.Element {
   }
 
   useEffect(() => {
+    getVersion()
+      .then(setAppVersion)
+      .catch(() => {});
     load();
     let cancelled = false;
     let unlistenDone: (() => void) | undefined;
@@ -456,6 +461,19 @@ export function App(): JSX.Element {
           <ToastLogo size={32} />
           <div>
             <div class="px-brand-name">BREADCRUMBS</div>
+            {appVersion && (
+              <div
+                style={{
+                  fontFamily: '"JetBrains Mono", monospace',
+                  fontSize: "10px",
+                  color: "var(--text-muted)",
+                  letterSpacing: "0.3px",
+                  marginTop: "2px",
+                }}
+              >
+                v{appVersion}
+              </div>
+            )}
           </div>
         </div>
 

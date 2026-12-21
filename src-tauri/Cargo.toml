@@ -1,6 +1,6 @@
 [package]
 name = "breadcrumbs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first engineering diary that turns AI coding sessions and Git history into standups and delivery reports"
 authors = ["André Dias"]
 edition = "2021"

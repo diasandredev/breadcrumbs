@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { AgentPixelIcon, PALETTE_OPTIONS, type PaletteId } from "../pixelArt";
 import type { AgentStatus, AiSettings, GitSettings, OpenBotStatus } from "../types";
 import { PROVIDER_DEFAULT_URLS } from "../lib/format";
@@ -41,8 +42,12 @@ export function SettingsView({
   >("idle");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateMsg, setUpdateMsg] = useState<string>("");
+  const [appVersion, setAppVersion] = useState<string>("");
 
   useEffect(() => {
+    getVersion()
+      .then(setAppVersion)
+      .catch(() => {});
     invoke<AiSettings>("get_settings")
       .then(setCfg)
       .catch((e) => console.error(e));
@@ -371,8 +376,19 @@ export function SettingsView({
 
         <div class="px-agent-row">
           <div>
-            <div style={{ fontWeight: 700, fontSize: "13px" }}>
-              Software updates
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                fontWeight: 700,
+                fontSize: "13px",
+              }}
+            >
+              <span>Software updates</span>
+              {appVersion && (
+                <span class="px-git-branch-pill">v{appVersion}</span>
+              )}
             </div>
             <span class="px-hint">
               {updateMsg ||
