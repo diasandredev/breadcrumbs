@@ -4,6 +4,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { AgentPixelIcon, PALETTE_OPTIONS, type PaletteId } from "../pixelArt";
 import type { AgentStatus, AiSettings, GitSettings, OpenBotStatus } from "../types";
 import { PROVIDER_DEFAULT_URLS } from "../lib/format";
+import {
+  checkForAppUpdate,
+  installAppUpdate,
+  type UpdateCheckResult,
+} from "../lib/updater";
 
 export function SettingsView({
   palette,
@@ -31,6 +36,11 @@ export function SettingsView({
   const [autostartBusy, setAutostartBusy] = useState<boolean>(false);
   const [allBranches, setAllBranches] = useState<boolean>(false);
   const [backupMsg, setBackupMsg] = useState<string>("");
+  const [updateState, setUpdateState] = useState<
+    "idle" | "checking" | "available" | "installing" | "upToDate" | "error"
+  >("idle");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string>("");
 
   useEffect(() => {
     invoke<AiSettings>("get_settings")
@@ -357,6 +367,84 @@ export function SettingsView({
           >
             BACKUP DB
           </button>
+        </div>
+
+        <div class="px-agent-row">
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "13px" }}>
+              Software updates
+            </div>
+            <span class="px-hint">
+              {updateMsg ||
+                "Checks GitHub Releases for a newer signed version of Breadcrumbs."}
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: "8px", flexShrink: 0 }}>
+            {updateState === "available" && updateInfo?.update ? (
+              <button
+                type="button"
+                class="px-btn-brand"
+                onClick={async () => {
+                  if (!updateInfo.update) return;
+                  setUpdateState("installing");
+                  setUpdateMsg(`Downloading v${updateInfo.version}...`);
+                  try {
+                    await installAppUpdate(
+                      updateInfo.update,
+                      (done, total) => {
+                        if (total && total > 0) {
+                          const pct = Math.min(
+                            100,
+                            Math.round((done / total) * 100)
+                          );
+                          setUpdateMsg(
+                            `Downloading v${updateInfo.version}... ${pct}%`
+                          );
+                        }
+                      }
+                    );
+                  } catch (err) {
+                    setUpdateState("error");
+                    setUpdateMsg(`Update failed: ${String(err)}`);
+                  }
+                }}
+              >
+                INSTALL v{updateInfo.version}
+              </button>
+            ) : (
+              <button
+                type="button"
+                class="px-key-btn"
+                disabled={
+                  updateState === "checking" || updateState === "installing"
+                }
+                onClick={async () => {
+                  setUpdateState("checking");
+                  setUpdateMsg("Checking for updates...");
+                  try {
+                    const res = await checkForAppUpdate();
+                    setUpdateInfo(res);
+                    if (res.available && res.version) {
+                      setUpdateState("available");
+                      setUpdateMsg(`Update available: v${res.version}`);
+                    } else {
+                      setUpdateState("upToDate");
+                      setUpdateMsg("✓ You're on the latest version.");
+                    }
+                  } catch (err) {
+                    setUpdateState("error");
+                    setUpdateMsg(`Could not check updates: ${String(err)}`);
+                  }
+                }}
+              >
+                {updateState === "checking"
+                  ? "CHECKING..."
+                  : updateState === "installing"
+                  ? "INSTALLING..."
+                  : "CHECK UPDATES"}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
