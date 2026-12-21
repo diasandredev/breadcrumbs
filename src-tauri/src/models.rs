@@ -147,23 +147,13 @@ pub struct AgentStatus {
 
 // ---------- OpenBot automation ledger ----------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenBotSettings {
     pub db_path: Option<String>,
     #[serde(default)]
     pub automation_roots: Vec<String>,
     #[serde(default)]
     pub treat_acp_as_automation: bool,
-}
-
-impl Default for OpenBotSettings {
-    fn default() -> Self {
-        Self {
-            db_path: None,
-            automation_roots: Vec::new(),
-            treat_acp_as_automation: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]

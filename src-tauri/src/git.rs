@@ -225,7 +225,7 @@ fn repo_head_sig(repo: &Path, all_branches: bool) -> Option<String> {
             .and_then(|m| m.modified())
             .and_then(|t| {
                 t.duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "epoch"))
+                    .map_err(|_| std::io::Error::other("epoch"))
             })
             .map(|d| d.as_secs())
             .unwrap_or(0)

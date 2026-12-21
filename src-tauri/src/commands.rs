@@ -26,10 +26,12 @@ use crate::reports;
 
 pub struct AppState(pub Mutex<Connection>);
 
+type RepoStatusCache = OnceLock<Mutex<Option<(i64, Vec<RepoGitStatus>)>>>;
+
 static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 static LAST_SYNC_MS: AtomicI64 = AtomicI64::new(0);
 static REPO_STATUS_RUNNING: AtomicBool = AtomicBool::new(false);
-static REPO_STATUS_CACHE: OnceLock<Mutex<Option<(i64, Vec<RepoGitStatus>)>>> = OnceLock::new();
+static REPO_STATUS_CACHE: RepoStatusCache = OnceLock::new();
 
 struct RepoStatusGuard;
 
@@ -1318,7 +1320,7 @@ pub fn search_diary(
             results.extend(rows.filter_map(|r| r.ok()));
         }
     }
-    results.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+    results.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
     results.truncate(cap as usize);
     Ok(results)
 }

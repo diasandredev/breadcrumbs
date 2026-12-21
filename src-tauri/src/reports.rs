@@ -557,13 +557,15 @@ pub fn build_ai_evidence(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<
     Ok(out)
 }
 
+pub type DiffCommitRow = (String, String, String, String, i64);
+
 /// Collects commit metadata `(project_name, project_path, hash, message, committed_at_ms)`
 /// for deep Git diff inspection outside the SQLite lock.
 pub fn collect_commits_for_diff(
     conn: &Connection,
     from_ms: i64,
     to_ms: i64,
-) -> Result<Vec<(String, String, String, String, i64)>, String> {
+) -> Result<Vec<DiffCommitRow>, String> {
     let hidden = hidden_projects_set(conn);
     let mut stmt = conn
         .prepare(
