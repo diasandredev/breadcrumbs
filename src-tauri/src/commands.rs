@@ -1177,6 +1177,7 @@ pub fn open_path_in_os(path: String, app_mode: Option<String>) -> Result<(), Str
     let mode = app_mode.unwrap_or_else(|| "folder".into());
     let custom_cmd = mode.strip_prefix("custom:").map(|s| s.trim()).filter(|s| !s.is_empty());
 
+    #[cfg(not(target_os = "macos"))]
     let cli_for = |m: &str| -> Option<&str> {
         match m {
             "vscode" => Some("code"),
