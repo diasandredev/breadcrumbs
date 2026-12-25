@@ -229,7 +229,71 @@ pub fn automation_roots(conn: &Connection) -> Vec<String> {
 }
 
 pub fn treat_acp_as_automation(conn: &Connection) -> bool {
-    db::get_state(conn, TREAT_ACP_KEY).as_deref() == Some("1")
+    db::get_state(conn, TREAT_ACP_KEY).as_deref() != Some("0")
+}
+
+pub fn path_matches_roots(path: &str, roots: &[String]) -> bool {
+    if path.trim().is_empty() {
+        return false;
+    }
+    let normalized = db::normalize_project_path(path).to_lowercase();
+    let separator = std::path::MAIN_SEPARATOR;
+    roots.iter().any(|root| {
+        let root = db::normalize_project_path(root).to_lowercase();
+        if root.is_empty() {
+            return false;
+        }
+        normalized == root || normalized.starts_with(&format!("{root}{separator}"))
+    })
+}
+
+pub fn looks_like_openbot_prompt(title: &str) -> bool {
+    title
+        .to_ascii_lowercase()
+        .contains("<openbot-developer-instructions>")
+}
+
+pub fn looks_like_openbot_temp_dir(directory: &str) -> bool {
+    directory
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+        .split('/')
+        .any(|seg| {
+            seg.starts_with("openbot-")
+                || seg == "openbot"
+                || is_generated_agent_dir(seg)
+        })
+}
+
+/// Matches OpenBot-generated workspace directories like `agent-0192abcd...` or `agent-3f8a9b`
+/// without filtering ordinary human repos such as `agent-kit` or `agent-browser`.
+fn is_generated_agent_dir(seg: &str) -> bool {
+    let Some(rest) = seg.strip_prefix("agent-") else {
+        return false;
+    };
+    let compact: String = rest.chars().filter(|c| *c != '-').collect();
+    compact.len() >= 6 && compact.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn looks_like_openbot_title(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    lower.contains("<openbot-developer-instructions>")
+        || lower.starts_with("openbot-")
+        || is_generated_agent_dir(lower.split_whitespace().next().unwrap_or(""))
+}
+
+pub fn is_automation_session(
+    directory: &str,
+    title: &str,
+    session_id: &str,
+    roots: &[String],
+    provider_session_ids: &HashSet<String>,
+) -> bool {
+    path_matches_roots(directory, roots)
+        || looks_like_openbot_temp_dir(directory)
+        || looks_like_openbot_prompt(title)
+        || looks_like_openbot_title(title)
+        || (!session_id.is_empty() && provider_session_ids.contains(session_id))
 }
 
 pub fn settings(conn: &Connection) -> OpenBotSettings {

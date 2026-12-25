@@ -1820,7 +1820,7 @@ select option {
 .px-repos-head,
 .px-repo-row {
   display: grid;
-  grid-template-columns: minmax(190px, 1.8fr) 74px minmax(112px, 1fr) minmax(112px, 0.9fr) 74px 48px;
+  grid-template-columns: minmax(190px, 1.8fr) 74px minmax(112px, 1fr) minmax(112px, 0.9fr) 74px 100px;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -1900,7 +1900,8 @@ select option {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
 }
 
 .px-repo-col-num {
@@ -2853,4 +2854,524 @@ select option {
   font-size: 11px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+
+/* ============================================================================
+   PROJECT WORKBENCH (Grouped Momentum Bands + Cartridge Cards)
+   ============================================================================ */
+
+.px-agent-stat-btn {
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.1s ease;
+}
+
+.px-agent-stat-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.px-agent-stat-btn.selected {
+  border-color: var(--brand-primary);
+  background: var(--brand-tint);
+  box-shadow: inset 0 0 0 1px var(--brand-primary);
+}
+
+.px-workbench-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.px-workbench-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.px-sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  background: var(--bg-panel);
+  border: 2px solid var(--border-px);
+}
+
+.px-sort-label {
+  font-family: "Silkscreen", monospace;
+  font-size: 8.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.4px;
+}
+
+.px-sort-select {
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.px-sort-select option {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+.px-view-toggle {
+  display: inline-flex;
+  border: 2px solid var(--border-px);
+  background: var(--bg-inset);
+}
+
+.px-view-btn {
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: "Silkscreen", monospace;
+  font-size: 8.5px;
+  cursor: pointer;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.px-view-btn:hover {
+  color: var(--text-primary);
+}
+
+.px-view-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.px-proj-bands {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.px-proj-band {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.px-proj-band-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px 6px;
+  border-bottom: 2px solid var(--border-px);
+}
+
+.px-proj-band-head.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.px-proj-band-head.clickable:hover .px-band-title {
+  color: var(--brand-primary);
+}
+
+.px-band-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+}
+
+.px-band-dot.wip {
+  background: var(--danger-color);
+  box-shadow: 0 0 0 2px var(--danger-tint);
+}
+
+.px-band-dot.active {
+  background: var(--ok-color);
+  box-shadow: 0 0 0 2px var(--ok-tint);
+}
+
+.px-band-dot.dormant {
+  background: var(--text-muted);
+}
+
+.px-band-title {
+  margin: 0;
+  font-family: "Silkscreen", monospace;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  color: var(--text-primary);
+}
+
+.px-band-count {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-px);
+  color: var(--text-secondary);
+}
+
+.px-band-desc {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.px-band-toggle {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--border-px);
+  color: var(--text-secondary);
+  font-family: "Silkscreen", monospace;
+  font-size: 8px;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+
+.px-band-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.px-proj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+}
+
+.px-proj-grid.compact {
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 8px;
+}
+
+@keyframes px-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.px-proj-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 13px 11px 15px;
+  background: var(--bg-panel);
+  border: 2px solid var(--border-px);
+  box-shadow: 0 2px 0 var(--shadow-px);
+  cursor: pointer;
+  animation: px-card-in 0.18s ease-out both;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.1s ease;
+  min-width: 0;
+}
+
+.px-proj-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--border-strong);
+}
+
+.px-proj-card.wip::before {
+  background: var(--wip-color);
+}
+
+.px-proj-card.is-dirty::before {
+  background: var(--danger-color);
+}
+
+.px-proj-card.active::before {
+  background: var(--ok-color);
+}
+
+.px-proj-card.dormant {
+  opacity: 0.78;
+  background: var(--bg-card);
+}
+
+.px-proj-card.dormant:hover {
+  opacity: 1;
+}
+
+.px-proj-card.compact {
+  padding: 9px 11px 9px 13px;
+  gap: 6px;
+}
+
+.px-proj-card:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.px-proj-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.px-proj-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.px-proj-card-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.px-proj-card.compact .px-proj-card-name {
+  font-size: 12.5px;
+}
+
+.px-folder-tag {
+  font-family: "Silkscreen", monospace;
+  font-size: 7.5px;
+  padding: 1px 4px;
+  border: 1px solid var(--border-px);
+  color: var(--text-muted);
+  background: var(--bg-inset);
+  flex: 0 0 auto;
+}
+
+.px-proj-card-time {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.px-proj-card-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 16px;
+}
+
+.px-proj-card-loc {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.px-proj-card-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.px-flag-chip {
+  font-family: "Silkscreen", monospace;
+  font-size: 7.5px;
+  padding: 2px 5px;
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid var(--border-px);
+}
+
+.px-flag-chip.dirty {
+  color: var(--danger-color);
+  border-color: var(--danger-border);
+  background: var(--danger-tint);
+}
+
+.px-flag-chip.pending {
+  color: var(--wip-color);
+  border-color: var(--wip-border);
+  background: var(--wip-tint);
+}
+
+.px-proj-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.px-proj-meter-track {
+  height: 5px;
+  width: 100%;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-px);
+  overflow: hidden;
+}
+
+.px-proj-meter-fill {
+  display: flex;
+  height: 100%;
+  min-width: 4px;
+}
+
+.px-proj-meter-sess {
+  background: var(--agy-color);
+  height: 100%;
+}
+
+.px-proj-meter-comm {
+  background: var(--ok-color);
+  height: 100%;
+}
+
+.px-proj-metrics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.px-proj-metrics strong {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+.px-metric-dot {
+  color: var(--text-muted);
+}
+
+.px-proj-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border-px);
+  min-width: 0;
+}
+
+.px-proj-card-agents {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.px-proj-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.px-proj-compact-num {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  margin-right: 2px;
+}
+
+.px-card-quick-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.px-proj-card:hover .px-card-quick-open,
+.px-proj-card:focus-within .px-card-quick-open {
+  opacity: 1;
+}
+
+.px-card-quick-open .px-mini-btn {
+  height: 20px;
+  padding: 0 5px;
+  font-size: 9px;
+}
+
+.px-confirm-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.px-card-restore-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 8.5px;
+}
+
+.px-list-group-sep {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: var(--bg-inset);
+  border-bottom: 1px solid var(--border-px);
+  font-family: "Silkscreen", monospace;
+  font-size: 8.5px;
+  letter-spacing: 0.45px;
+  color: var(--text-muted);
+}
+
+.px-list-group-sep.wip {
+  border-left: 3px solid var(--danger-color);
+  color: var(--text-primary);
+}
+
+.px-list-group-sep.active {
+  border-left: 3px solid var(--ok-color);
+  color: var(--text-primary);
+}
+
+.px-list-group-sep.dormant {
+  border-left: 3px solid var(--border-strong);
+}
+
+.px-list-group-sep.clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+@media (max-width: 780px) {
+  .px-proj-grid,
+  .px-proj-grid.compact {
+    grid-template-columns: 1fr;
+  }
+  .px-band-desc {
+    display: none;
+  }
+  .px-card-quick-open {
+    opacity: 1;
+  }
 }

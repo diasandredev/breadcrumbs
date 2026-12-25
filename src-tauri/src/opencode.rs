@@ -231,40 +231,21 @@ impl AutomationPolicy {
     }
 
     fn path_matches_root(&self, path: &str) -> bool {
-        if path.trim().is_empty() {
-            return false;
-        }
-        let normalized = db::normalize_project_path(path).to_lowercase();
-        let separator = std::path::MAIN_SEPARATOR;
-        self.roots.iter().any(|root| {
-            let root = db::normalize_project_path(root).to_lowercase();
-            if root.is_empty() {
-                return false;
-            }
-            normalized == root || normalized.starts_with(&format!("{root}{separator}"))
-        })
-    }
-
-    fn looks_like_openbot_prompt(title: &str) -> bool {
-        title
-            .to_ascii_lowercase()
-            .contains("<openbot-developer-instructions>")
+        openbot::path_matches_roots(path, &self.roots)
     }
 
     fn looks_like_openbot_temp_dir(directory: &str) -> bool {
-        directory
-            .replace('\\', "/")
-            .to_ascii_lowercase()
-            .split('/')
-            .any(|seg| seg.starts_with("openbot-profile-"))
+        openbot::looks_like_openbot_temp_dir(directory)
     }
 
     fn is_automation(&self, raw: &RawSession) -> bool {
-        self.path_matches_root(&raw.directory)
-            || Self::looks_like_openbot_temp_dir(&raw.directory)
-            || Self::looks_like_openbot_prompt(&raw.title)
-            || (!raw.id.is_empty() && self.provider_session_ids.contains(&raw.id))
-            || (self.treat_acp_as_automation && raw.is_acp)
+        openbot::is_automation_session(
+            &raw.directory,
+            &raw.title,
+            &raw.id,
+            &self.roots,
+            &self.provider_session_ids,
+        ) || (self.treat_acp_as_automation && raw.is_acp)
     }
 }
 
@@ -285,8 +266,13 @@ fn prune_automation(
         } else {
             "NULL AS metadata"
         };
+        let title_select = if schema.select_cols.contains(&"title") {
+            "title"
+        } else {
+            "NULL AS title"
+        };
         let sql = format!(
-            "SELECT id, directory, {metadata_select} FROM {} s",
+            "SELECT id, directory, {metadata_select}, {title_select} FROM {} s",
             schema.table
         );
         let mut stmt = src.prepare(&sql).map_err(|e| e.to_string())?;
@@ -296,14 +282,16 @@ fn prune_automation(
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
 
-        for (id, directory, metadata) in rows.flatten() {
+        for (id, directory, metadata, title) in rows.flatten() {
             let raw = RawSession {
                 id,
                 directory: directory.unwrap_or_default(),
+                title: title.unwrap_or_default(),
                 is_acp: is_acp_metadata(metadata.as_deref()),
                 ..RawSession::default()
             };
@@ -322,13 +310,17 @@ fn prune_automation(
             .execute("DELETE FROM sessions WHERE id = ?1", [id])
             .map_err(|e| e.to_string())?;
     }
-    // Retroactively remove OpenBot temp-profile / injected-instruction sessions
+    // Retroactively remove OpenBot temp-profile / openbot-* / injected-instruction sessions
     removed += diary
         .execute(
             "DELETE FROM sessions
              WHERE lower(title) LIKE '%<openbot-developer-instructions>%'
+                OR lower(title) LIKE 'openbot-%'
                 OR project_id IN (
-                    SELECT id FROM projects WHERE lower(path) LIKE '%openbot-profile-%'
+                    SELECT id FROM projects
+                    WHERE lower(path) LIKE '%openbot-%'
+                       OR lower(path) LIKE '%/openbot'
+                       OR lower(path) LIKE '%\\openbot'
                 )",
             [],
         )

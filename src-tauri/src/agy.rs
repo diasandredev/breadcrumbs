@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::db;
 use crate::models::SyncStats;
+use crate::openbot;
 
 const LAST_SYNC_KEY: &str = "agy_last_sync_ms";
 
@@ -423,6 +424,8 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
         updated_sessions: 0,
     };
     let mut max_seen_ms = last_sync;
+    let automation_roots = openbot::automation_roots(diary);
+    let openbot_ids = openbot::provider_session_ids_for(diary);
 
     for (idx, root) in roots.iter().enumerate() {
         let tag = format!("r{idx}");
@@ -538,6 +541,16 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
                 // Skip non-workspace scratch chats that have no project binding
                 continue;
             };
+
+            if openbot::is_automation_session(
+                &raw_ws,
+                &title,
+                &conv_id,
+                &automation_roots,
+                &openbot_ids,
+            ) {
+                continue;
+            }
 
             let resolved_root = db::resolve_git_root(Path::new(&raw_ws));
             let resolved_cwd = resolved_root.to_string_lossy().into_owned();

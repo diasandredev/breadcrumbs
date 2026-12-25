@@ -50,7 +50,7 @@ jobs:
 
             > **Note:** Binaries are currently unsigned.
             > - **Windows:** If SmartScreen appears, click *More info → Run anyway*.
-            > - **macOS:** After first launch, allow Breadcrumbs in *System Settings → Privacy & Security*.
+            > - **macOS:** Drag `Breadcrumbs.app` to `/Applications`, then run `xattr -cr /Applications/Breadcrumbs.app` in Terminal before first launch (fixes *"Breadcrumbs is damaged and can't be opened"*).
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

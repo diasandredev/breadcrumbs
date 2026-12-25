@@ -204,6 +204,9 @@ pub fn build_with_format(
         .flat_map(|i| i.commits.iter().cloned())
         .collect();
     for (project, msg) in &all_commits {
+        if hidden.contains(&project.to_lowercase()) {
+            continue;
+        }
         if !used.contains(msg) {
             if let Some(item) = items.iter_mut().find(|i| &i.project == project) {
                 item.commits.push(msg.clone());
@@ -249,7 +252,11 @@ pub fn build_with_format(
                 priority: r.get(4)?,
             })
         }) {
-            todos.extend(t_rows.flatten());
+            todos.extend(
+                t_rows
+                    .flatten()
+                    .filter(|t| t.project.is_empty() || !hidden.contains(&t.project.to_lowercase())),
+            );
         }
     }
 
@@ -391,7 +398,11 @@ pub fn build_ai_evidence(conn: &Connection, from_ms: i64, to_ms: i64) -> Result<
                 priority: r.get(4)?,
             })
         }) {
-            todos.extend(t_rows.flatten());
+            todos.extend(
+                t_rows
+                    .flatten()
+                    .filter(|t| t.project.is_empty() || !hidden.contains(&t.project.to_lowercase())),
+            );
         }
     }
 

@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::db;
 use crate::models::SyncStats;
+use crate::openbot;
 
 const LAST_SYNC_KEY: &str = "pi_last_sync_ms";
 
@@ -69,6 +70,8 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
         updated_sessions: 0,
     };
     let mut max_seen_ms = last_sync;
+    let automation_roots = openbot::automation_roots(diary);
+    let openbot_ids = openbot::provider_session_ids_for(diary);
 
     let mut jsonl_files: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&base) {
@@ -116,6 +119,16 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
 
         if parsed.ended_ms > max_seen_ms {
             max_seen_ms = parsed.ended_ms;
+        }
+
+        if openbot::is_automation_session(
+            &parsed.cwd,
+            &parsed.title,
+            &parsed.id,
+            &automation_roots,
+            &openbot_ids,
+        ) {
+            continue;
         }
 
         let now = now_ms();

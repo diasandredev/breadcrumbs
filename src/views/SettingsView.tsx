@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentPixelIcon, PALETTE_OPTIONS, type PaletteId } from "../pixelArt";
 import type { AgentStatus, AiSettings, GitSettings, OpenBotStatus } from "../types";
 import { PROVIDER_DEFAULT_URLS } from "../lib/format";
@@ -24,6 +25,8 @@ export function SettingsView({
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [roots, setRoots] = useState<string[]>([]);
   const [newRoot, setNewRoot] = useState<string>("");
+  const [rootsBusy, setRootsBusy] = useState(false);
+  const [rootsMsg, setRootsMsg] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -112,29 +115,65 @@ export function SettingsView({
     });
   }
 
-  function addWorkspaceRoot() {
-    const trimmed = newRoot.trim();
-    if (!trimmed) return;
-    if (!roots.includes(trimmed)) {
-      setRoots([...roots, trimmed]);
-    }
-    setNewRoot("");
-  }
-
-  function removeWorkspaceRoot(target: string) {
-    setRoots(roots.filter((r) => r !== target));
-  }
-
-  async function resetDefaultRoots() {
+  async function persistWorkspaceRoots(next: string[], feedback: string) {
+    setRootsBusy(true);
+    setRootsMsg("");
     try {
       const updated = await invoke<string[]>("set_workspace_roots", {
-        roots: [],
+        roots: next,
       });
       setRoots(updated);
       onWorkspacesChanged();
+      setRootsMsg(feedback);
+      setTimeout(() => setRootsMsg(""), 2500);
     } catch (e) {
       console.error(e);
+      setRootsMsg(`✗ ${e}`);
+    } finally {
+      setRootsBusy(false);
     }
+  }
+
+  async function pickWorkspaceFolder() {
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: "Select Git Workspace Folder",
+      });
+      if (typeof picked === "string" && picked.trim()) {
+        const trimmed = picked.trim();
+        const next = roots.includes(trimmed) ? roots : [...roots, trimmed];
+        await persistWorkspaceRoots(next, "✓ Folder added & scanned");
+        setNewRoot("");
+      }
+    } catch (e) {
+      console.error(e);
+      setRootsMsg(`✗ Could not open folder picker: ${e}`);
+    }
+  }
+
+  async function addWorkspaceRoot() {
+    const trimmed = newRoot.trim();
+    if (!trimmed) {
+      await pickWorkspaceFolder();
+      return;
+    }
+    const next = roots.includes(trimmed) ? roots : [...roots, trimmed];
+    setNewRoot("");
+    await persistWorkspaceRoots(next, "✓ Folder added & scanned");
+  }
+
+  async function removeWorkspaceRoot(target: string) {
+    const next = roots.filter((r) => r !== target);
+    await persistWorkspaceRoots(
+      next,
+      next.length === 0 ? "✓ Reset to defaults" : "✓ Folder removed"
+    );
+  }
+
+  async function resetDefaultRoots() {
+    await persistWorkspaceRoots([], "✓ Restored default folders");
   }
 
   function addOpenBotRoot() {
@@ -626,6 +665,7 @@ export function SettingsView({
             class="px-input"
             placeholder={workspacePlaceholder}
             value={newRoot}
+            disabled={rootsBusy}
             onInput={(e) => setNewRoot((e.target as HTMLInputElement).value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -634,10 +674,29 @@ export function SettingsView({
               }
             }}
           />
-          <button type="button" class="px-key-btn" onClick={addWorkspaceRoot}>
-            + Add Folder
+          <button
+            type="button"
+            class="px-mini-btn"
+            disabled={rootsBusy}
+            title="Choose folder from disk"
+            onClick={pickWorkspaceFolder}
+          >
+            Browse
+          </button>
+          <button
+            type="button"
+            class="px-key-btn"
+            disabled={rootsBusy}
+            onClick={addWorkspaceRoot}
+          >
+            {rootsBusy ? "Scanning..." : "+ Add Folder"}
           </button>
         </div>
+        {rootsMsg && (
+          <div class="px-hint" style={{ marginTop: "6px" }}>
+            {rootsMsg}
+          </div>
+        )}
       </section>
 
       {/* 4. OPENBOT AUTOMATION LEDGER */}

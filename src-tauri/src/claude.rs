@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::db;
 use crate::models::SyncStats;
+use crate::openbot;
 
 const LAST_SYNC_KEY: &str = "claude_last_sync_ms";
 
@@ -83,6 +84,8 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
     };
 
     let mut max_seen_ms = last_sync;
+    let automation_roots = openbot::automation_roots(diary);
+    let openbot_ids = openbot::provider_session_ids_for(diary);
 
     // Scan all *.jsonl files in subdirectories of ~/.claude/projects/
     let Ok(proj_entries) = std::fs::read_dir(&projects_dir) else {
@@ -142,6 +145,16 @@ pub fn sync(diary: &Connection) -> Result<SyncStats, String> {
             {
                 if t1 > max_seen_ms {
                     max_seen_ms = t1;
+                }
+
+                if openbot::is_automation_session(
+                    &cwd,
+                    &title,
+                    &sess_id,
+                    &automation_roots,
+                    &openbot_ids,
+                ) {
+                    continue;
                 }
 
                 let now = now_ms();
