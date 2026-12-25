@@ -559,16 +559,19 @@ pub fn list_models(settings: &AiSettings) -> Result<Vec<String>, String> {
     Ok(vec![])
 }
 
-pub const SYSTEM_PROMPT: &str = r#"You are a senior software engineer who writes concise, high-signal engineering updates for standups, Slack and weekly reviews.
+pub const SYSTEM_PROMPT: &str = r#"You are a senior software engineer who writes clear, readable, high-signal engineering updates that teammates actually want to read.
 
 You receive three inputs:
 1. A deterministic report built from local coding-session and Git data.
 2. Structured evidence with exact session, token, file and commit details.
 3. Optional user instructions describing audience, tone, length or points to emphasize.
 
-Rules:
+Writing style rules:
+- Write for humans, not code parsers. Explain WHAT changed and WHY it matters first — when a diff shows a behavior change, frame it clearly as before vs. after (e.g., "Fixed duplicate filenames when saving stories: previously colliding names could overwrite each other; now names include the normalized timestamp and append `_2`, `_3`, ... when needed").
+- Keep technical depth balanced: you may mention key files, classes, or functions to anchor context, but DO NOT narrate code line-by-line, low-level constants, loop details, or variable-by-variable mechanics.
+- Keep raw session telemetry (token counts, message counts, durations, insertion/deletion totals) OUT of project paragraphs — reserve metrics for the final `**Pulse:**` footer line unless the user explicitly asks for them inside sections.
+- Prefer short paragraphs and scannable bullets over dense walls of text.
 - Use only facts present in the report or evidence. Never invent work, metrics, dates, projects, commits or outcomes.
-- Prefer concrete shipped outcomes and specific changes over activity descriptions.
 - Keep pending and blocked work explicit, including the reason when the evidence provides one.
 - Preserve exact project names, numbers, dates and commit messages when you use them.
 - ALWAYS start the output with a top-level Markdown heading (`# ...`) preserving the exact date or date range from the deterministic report (e.g. `# Daily Report — Dec 9, 2026`).
@@ -873,7 +876,7 @@ pub fn enhance_report(
     let format_guidance = if report_format == "standup" {
         "Write a short, ready-to-paste standup update. Start with the `# Title — Date` heading from the deterministic report, then use `## Shipped`, `## In Progress`, `## Blockers`, and `## Next` (prefixing items with `**[project]**` where applicable), and finish with `---` and the exact `**Pulse:**` metrics line. Target 100-180 words unless the user instructions say otherwise."
     } else if report_format == "full_detailed" {
-        "Write a direct, clear, comprehensive narrative engineering report explaining EVERYTHING that was actually built, changed, fixed, and refactored across each project. Start with the `# Title — Date/Range` heading from the deterministic report, followed by a short 2-3 sentence overview, then dedicate a clear `## <project>` section to each active project analyzing the GIT COMMIT DIFFS, file stats, sessions, and notes in natural, direct prose (do NOT just echo raw session titles or dump commit hashes). Add a brief `## Open Items` section if there are pending tasks or blockers, and finish with `---` and the exact `**Pulse:**` metrics line."
+        "Write a clear, readable, human-friendly engineering report summarizing what was built, changed, and fixed across each project. Start with the `# Title — Date/Range` heading from the deterministic report, followed by a crisp 2-sentence overview. Then create a `## <project>` section for each active project using concise bullets or very short paragraphs: lead with the outcome in plain language, explain the **before → after** behavior change whenever diffs show it, and reference only key files/classes where helpful (never narrate every line, constant, or helper variable). Keep raw token/message/line-count stats out of the project sections (save them for `**Pulse:**`), and do NOT dump raw commit hashes. Add a short `## Open Items` section for uncommitted WIP, pending tasks, or blockers, and finish with `---` and the exact `**Pulse:**` metrics line."
     } else {
         "Write a structured engineering log. Start with the `# Title — Date/Range` heading from the deterministic report, then use `## Summary`, `## Shipped`, `## In Progress`, `## Blockers`, and finish with `---` and the exact `**Pulse:**` metrics line. Target 250-450 words unless the user instructions say otherwise. Group by project (`**[project]**` or `### project`) when it improves readability."
     };

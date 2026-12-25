@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { AgentPixelIcon } from "../pixelArt";
 import type { Session } from "../types";
 import { effectiveDeliveryStatus, fmtDur, fmtShortDay, fmtTime, fmtTok, harnessMeta, ymd } from "../lib/format";
+import { buildSessionHandoffPrompt, copyToClipboard } from "../lib/handoff";
+import { OpenActionMenu } from "./OpenActionMenu";
 
 export function PixelSessionCard({
   session: s,
@@ -12,6 +14,7 @@ export function PixelSessionCard({
   forceExpanded = false,
   onChanged,
   onSelectProject,
+  onOpenProjectNarrative,
 }: {
   session: Session;
   currentDay: string;
@@ -19,12 +22,14 @@ export function PixelSessionCard({
   forceExpanded?: boolean;
   onChanged: () => void;
   onSelectProject: (p: string) => void;
+  onOpenProjectNarrative?: (p: string) => void;
 }): JSX.Element {
   const [expanded, setExpanded] = useState(false);
   const [editingNote, setEditingNote] = useState(false);
   const [noteText, setNoteText] = useState(s.note || "");
   const [savingNote, setSavingNote] = useState(false);
   const [taskCreated, setTaskCreated] = useState(false);
+  const [copiedHandoff, setCopiedHandoff] = useState(false);
 
   useEffect(() => {
     setExpanded(forceExpanded);
@@ -82,6 +87,15 @@ export function PixelSessionCard({
     }
   }
 
+  async function copyHandoff() {
+    const prompt = buildSessionHandoffPrompt(s);
+    const ok = await copyToClipboard(prompt);
+    if (ok) {
+      setCopiedHandoff(true);
+      setTimeout(() => setCopiedHandoff(false), 1800);
+    }
+  }
+
   const statusLabel =
     effStatus === "shipped"
       ? "✓ SHIPPED"
@@ -89,7 +103,7 @@ export function PixelSessionCard({
       ? "⚠ BLOCKED"
       : effStatus === "ignored"
       ? "IGNORED"
-      : "⏳ WIP";
+      : "◐ WIP";
 
   return (
     <article
@@ -122,6 +136,19 @@ export function PixelSessionCard({
           >
             {s.projectName}
           </span>
+          {onOpenProjectNarrative && (
+            <button
+              type="button"
+              class="px-proj-jump"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenProjectNarrative(s.projectName);
+              }}
+              title={`Open ${s.projectName} timeline & Ship Rate`}
+            >
+              ↗
+            </button>
+          )}
           {showDateBadge && (
             <span class="px-sess-mini-meta">{fmtShortDay(s.endedDate)}</span>
           )}
@@ -184,7 +211,7 @@ export function PixelSessionCard({
                   }`}
                   onClick={() => setDelivery("wip")}
                 >
-                  ⏳ WIP
+                  ◐ WIP
                 </button>
                 <button
                   type="button"
@@ -209,19 +236,35 @@ export function PixelSessionCard({
 
               <button
                 type="button"
-                class="px-mini-btn"
-                onClick={createFollowUpTask}
-                title="Create a pending task from this session"
+                class={`px-mini-btn ${copiedHandoff ? "px-handoff-ok" : ""}`}
+                onClick={copyHandoff}
+                title="Copy a continuation prompt for your next coding agent session"
               >
-                {taskCreated ? "✓ TASK" : "+ TASK"}
+                {copiedHandoff ? "✓ COPIED" : "HANDOFF"}
               </button>
-              <button
-                type="button"
-                class="px-mini-btn"
-                onClick={() => setEditingNote(!editingNote)}
-              >
-                {s.note ? "✎ NOTE" : "+ NOTE"}
-              </button>
+              <OpenActionMenu
+                label="MORE"
+                compact
+                align="right"
+                extras={[
+                  ...(onOpenProjectNarrative
+                    ? [
+                        {
+                          label: "View project timeline",
+                          onSelect: () => onOpenProjectNarrative(s.projectName),
+                        },
+                      ]
+                    : []),
+                  {
+                    label: taskCreated ? "✓ Task created" : "Create follow-up task",
+                    onSelect: createFollowUpTask,
+                  },
+                  {
+                    label: s.note ? "Edit note" : "Add note",
+                    onSelect: () => setEditingNote(!editingNote),
+                  },
+                ]}
+              />
             </div>
           </div>
 

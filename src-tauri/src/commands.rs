@@ -1175,16 +1175,29 @@ pub fn open_path_in_os(path: String, app_mode: Option<String>) -> Result<(), Str
         return Err("Path does not exist".into());
     }
     let mode = app_mode.unwrap_or_else(|| "folder".into());
+    let custom_cmd = mode.strip_prefix("custom:").map(|s| s.trim()).filter(|s| !s.is_empty());
+
+    let cli_for = |m: &str| -> Option<&str> {
+        match m {
+            "vscode" => Some("code"),
+            "zed" => Some("zed"),
+            "cursor" => Some("cursor"),
+            "windsurf" => Some("windsurf"),
+            "intellij" => Some("idea"),
+            "webstorm" => Some("webstorm"),
+            _ => None,
+        }
+    };
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if mode == "vscode" {
+        if let Some(bin) = custom_cmd.or_else(|| cli_for(&mode)) {
             let mut cmd = std::process::Command::new("cmd");
-            cmd.args(["/C", "code", &target.to_string_lossy()])
+            cmd.args(["/C", bin, &target.to_string_lossy()])
                 .creation_flags(CREATE_NO_WINDOW);
-            cmd.spawn().map_err(|e| format!("Failed to open VS Code: {e}"))?;
+            cmd.spawn().map_err(|e| format!("Failed to open {bin}: {e}"))?;
         } else if mode == "terminal" {
             std::process::Command::new("cmd")
                 .args(["/C", "start", "cmd", "/K", "cd", "/D", &target.to_string_lossy()])
@@ -1201,16 +1214,26 @@ pub fn open_path_in_os(path: String, app_mode: Option<String>) -> Result<(), Str
 
     #[cfg(target_os = "macos")]
     {
-        if mode == "vscode" {
+        let mac_app = match mode.as_str() {
+            "vscode" => Some("Visual Studio Code"),
+            "zed" => Some("Zed"),
+            "cursor" => Some("Cursor"),
+            "windsurf" => Some("Windsurf"),
+            "intellij" => Some("IntelliJ IDEA"),
+            "webstorm" => Some("WebStorm"),
+            "terminal" => Some("Terminal"),
+            _ => None,
+        };
+        if let Some(app_name) = mac_app {
             std::process::Command::new("open")
-                .args(["-a", "Visual Studio Code", &target.to_string_lossy()])
+                .args(["-a", app_name, &target.to_string_lossy()])
                 .spawn()
-                .map_err(|e| format!("Failed to open VS Code: {e}"))?;
-        } else if mode == "terminal" {
-            std::process::Command::new("open")
-                .args(["-a", "Terminal", &target.to_string_lossy()])
+                .map_err(|e| format!("Failed to open {app_name}: {e}"))?;
+        } else if let Some(bin) = custom_cmd {
+            std::process::Command::new(bin)
+                .arg(&target)
                 .spawn()
-                .map_err(|e| format!("Failed to open Terminal: {e}"))?;
+                .map_err(|e| format!("Failed to open {bin}: {e}"))?;
         } else {
             std::process::Command::new("open")
                 .arg(&target)
@@ -1221,7 +1244,7 @@ pub fn open_path_in_os(path: String, app_mode: Option<String>) -> Result<(), Str
 
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
-        let bin = if mode == "vscode" { "code" } else { "xdg-open" };
+        let bin = custom_cmd.or_else(|| cli_for(&mode)).unwrap_or("xdg-open");
         std::process::Command::new(bin)
             .arg(&target)
             .spawn()

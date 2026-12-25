@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { invoke } from "@tauri-apps/api/core";
 import { ShareReportCardModal } from "../components/ShareReportCardModal";
+import { OpenActionMenu } from "../components/OpenActionMenu";
 import type { RangeId, ReportFormat, ReportHistoryItem, Session } from "../types";
 import { effectiveDeliveryStatus, fmtRelative, fmtTok } from "../lib/format";
 
@@ -506,94 +507,86 @@ export function ReportsStudio({
               >
                 Edit
               </button>
-              {isModified && (
-                <button
-                  type="button"
-                  class="px-key-btn"
-                  onClick={resetCurrentDraft}
-                  title="Discard saved draft and reload base log"
-                >
-                  Reset
-                </button>
-              )}
-              <button
-                type="button"
-                class="px-key-btn"
-                title="Save report snapshot to history"
-                onClick={async () => {
-                  try {
-                    const b = boundsForRange(range);
-                    await invoke("save_report_history", {
-                      title: b.title,
-                      format,
-                      fromMs: b.from,
-                      toMs: b.to,
-                      content: report,
-                      aiEnhanced: isAiRefined,
-                    });
-                    setStatusNotice("✓ Saved to history");
-                    setTimeout(() => setStatusNotice(""), 2400);
-                    if (historyOpen) {
-                      const items = await invoke<ReportHistoryItem[]>(
-                        "list_report_history",
-                        { limit: 30 }
-                      );
-                      setHistoryItems(items);
-                    }
-                  } catch (e) {
-                    setStatusNotice(String(e));
-                  }
-                }}
-              >
-                Save
-              </button>
-              <button
-                type="button"
-                class={`px-key-btn ${historyOpen ? "active" : ""}`}
-                onClick={async () => {
-                  const next = !historyOpen;
-                  setHistoryOpen(next);
-                  if (next) {
-                    const items = await invoke<ReportHistoryItem[]>(
-                      "list_report_history",
-                      { limit: 30 }
-                    ).catch(() => [] as ReportHistoryItem[]);
-                    setHistoryItems(items);
-                  }
-                }}
-              >
-                History
-              </button>
-              <button
-                type="button"
-                class="px-key-btn"
-                title="Export Markdown file to Downloads"
-                onClick={async () => {
-                  try {
-                    const fname = `breadcrumbs-${range}-${format}-${new Date()
-                      .toISOString()
-                      .slice(0, 10)}.md`;
-                    await invoke<string>("export_report_file", {
-                      filename: fname,
-                      content: report,
-                    });
-                    setStatusNotice("✓ Exported .md");
-                    setTimeout(() => setStatusNotice(""), 2600);
-                  } catch (e) {
-                    setStatusNotice(String(e));
-                  }
-                }}
-              >
-                Export
-              </button>
-              <button
-                type="button"
-                class="px-key-btn"
-                title="Generate shareable PNG report card"
-                onClick={() => setCardOpen(true)}
-              >
-                Card
-              </button>
+              <OpenActionMenu
+                label="MORE"
+                align="right"
+                extras={[
+                  {
+                    label: "Save to history",
+                    onSelect: async () => {
+                      try {
+                        const b = boundsForRange(range);
+                        await invoke("save_report_history", {
+                          title: b.title,
+                          format,
+                          fromMs: b.from,
+                          toMs: b.to,
+                          content: report,
+                          aiEnhanced: isAiRefined,
+                        });
+                        setStatusNotice("✓ Saved to history");
+                        setTimeout(() => setStatusNotice(""), 2400);
+                        if (historyOpen) {
+                          const items = await invoke<ReportHistoryItem[]>(
+                            "list_report_history",
+                            { limit: 30 }
+                          );
+                          setHistoryItems(items);
+                        }
+                      } catch (e) {
+                        setStatusNotice(String(e));
+                      }
+                    },
+                  },
+                  {
+                    label: "Export Markdown (.md)",
+                    onSelect: async () => {
+                      try {
+                        const fname = `breadcrumbs-${range}-${format}-${new Date()
+                          .toISOString()
+                          .slice(0, 10)}.md`;
+                        await invoke<string>("export_report_file", {
+                          filename: fname,
+                          content: report,
+                        });
+                        setStatusNotice("✓ Exported .md");
+                        setTimeout(() => setStatusNotice(""), 2600);
+                      } catch (e) {
+                        setStatusNotice(String(e));
+                      }
+                    },
+                  },
+                  {
+                    label: "Share PNG card",
+                    onSelect: () => setCardOpen(true),
+                  },
+                  {
+                    label: historyOpen ? "Hide history" : "View history",
+                    dividerBefore: true,
+                    onSelect: async () => {
+                      const next = !historyOpen;
+                      setHistoryOpen(next);
+                      if (next) {
+                        const items = await invoke<ReportHistoryItem[]>(
+                          "list_report_history",
+                          { limit: 30 }
+                        ).catch(() => [] as ReportHistoryItem[]);
+                        setHistoryItems(items);
+                      }
+                    },
+                  },
+                  ...(isModified
+                    ? [
+                        {
+                          label: "Reset draft",
+                          danger: true,
+                          dividerBefore: true,
+                          onSelect: resetCurrentDraft,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
               <button
                 type="button"
                 class="px-btn-brand"

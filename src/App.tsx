@@ -36,6 +36,7 @@ import {
   ymd,
 } from "./lib/format";
 import { HeatmapSection } from "./components/HeatmapSection";
+import { MorningBriefPanel } from "./components/MorningBriefPanel";
 import { DayChecklistPanel } from "./components/DayChecklistPanel";
 import { DayTimelinePanel, SearchResultsPanel } from "./components/DayTimelinePanel";
 import { AccomplishmentTrackerView } from "./views/AccomplishmentTrackerView";
@@ -70,6 +71,7 @@ export function App(): JSX.Element {
   const [selectedDay, setSelectedDay] = useState<string>(ymd(new Date()));
   const [diaryScope, setDiaryScope] = useState<"day" | "week">("day");
   const [projectFilter, setProjectFilter] = useState<string>("");
+  const [narrativeProject, setNarrativeProject] = useState<string | null>(null);
   const [harnessFilter, setHarnessFilter] = useState<HarnessFilter>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [showCommits, setShowCommits] = useState<boolean>(true);
@@ -381,10 +383,6 @@ export function App(): JSX.Element {
     return [...base, ...projActions];
   }, [projectNamesKey]);
 
-  const totalTokens = visibleSessions.reduce(
-    (acc, s) => acc + s.tokensInput + s.tokensOutput,
-    0
-  );
   const totalCommitsCount =
     visibleStandaloneCommits.length +
     visibleSessions.reduce((acc, s) => acc + s.commits.length, 0);
@@ -426,6 +424,27 @@ export function App(): JSX.Element {
     (s) => effectiveDeliveryStatus(s) === "shipped"
   ).length;
 
+  const scopedCommitHashes = new Set<string>();
+  for (const s of scopedSessions) {
+    for (const c of s.commits) {
+      const cDay = ymd(new Date(c.committedAtMs));
+      if (cDay >= rangeStart && cDay <= rangeEnd) {
+        scopedCommitHashes.add(c.hash);
+      }
+    }
+  }
+  for (const c of visibleStandaloneCommits) {
+    const cDay = ymd(new Date(c.committedAtMs));
+    if (cDay >= rangeStart && cDay <= rangeEnd) {
+      scopedCommitHashes.add(c.hash);
+    }
+  }
+  const scopedCommitsCount = scopedCommitHashes.size;
+  const scopedTokens = scopedSessions.reduce(
+    (acc, s) => acc + s.tokensInput + s.tokensOutput,
+    0
+  );
+
   const dayDeliveredTotal = scopedDoneTodos + scopedShippedSessions;
   const dayTargetTotal = scopedTodos.length + scopedSessions.length;
   const streakFillPct =
@@ -455,183 +474,199 @@ export function App(): JSX.Element {
   return (
     <div class="px-app-shell">
       {/* LEFT COMMAND SIDEBAR */}
-      <aside class="px-sidebar">
-        {/* Toast & Golden Crumbs Pixel Brand Card */}
-        <div class="px-brand-card">
-          <ToastLogo size={32} />
-          <div>
-            <div class="px-brand-name">BREADCRUMBS</div>
-            {appVersion && (
-              <div
-                style={{
-                  fontFamily: '"JetBrains Mono", monospace',
-                  fontSize: "10px",
-                  color: "var(--text-muted)",
-                  letterSpacing: "0.3px",
-                  marginTop: "2px",
-                }}
-              >
-                v{appVersion}
-              </div>
-            )}
+      <aside class="px-sidebar px-sidebar-v2">
+        {/* Clean Borderless Brand Header */}
+        <div class="px-brand-v2">
+          <ToastLogo size={26} />
+          <div class="px-brand-v2-text">
+            <span class="px-brand-name">BREADCRUMBS</span>
+            {appVersion && <span class="px-brand-ver">v{appVersion}</span>}
           </div>
         </div>
 
-        {/* Mechanical Keycap Navigation */}
-        <nav class="px-nav">
-          <button
-            class={`px-nav-btn ${tab === "diary" ? "active" : ""}`}
-            onClick={() => setTab("diary")}
-          >
-            <span>Journal</span>
-            <span class="px-count-pill">{activeSessions.length}</span>
-          </button>
+        {/* Quick Command Palette / Ask My Diary Trigger */}
+        <button
+          type="button"
+          class="px-sb-search"
+          onClick={() => setPaletteOpen(true)}
+          title="Search commands, sessions & commits (Ctrl+K)"
+        >
+          <span class="px-sb-search-prompt">&gt;_</span>
+          <span class="px-sb-search-text">Search or ask…</span>
+          <kbd class="px-sb-kbd">Ctrl K</kbd>
+        </button>
 
-          <button
-            class={`px-nav-btn ${tab === "tracker" ? "active" : ""}`}
-            onClick={() => setTab("tracker")}
-          >
-            <span>Tasks</span>
-            {trackerAttentionCount > 0 ? (
-              <span class="px-count-pill warn">{trackerAttentionCount}</span>
-            ) : (
-              <span class="px-count-pill ok">✓</span>
-            )}
-          </button>
+        {/* Primary Navigation — clean & focused */}
+        <nav class="px-nav-v2">
+          <div class="px-nav-group">
+            <button
+              class={`px-nav-item ${tab === "diary" ? "active" : ""}`}
+              onClick={() => setTab("diary")}
+            >
+              <span>Journal</span>
+              <span class="px-nav-meta">{activeSessions.length}</span>
+            </button>
 
-          <button
-            class={`px-nav-btn ${tab === "projects" ? "active" : ""}`}
-            onClick={() => setTab("projects")}
-          >
-            <span>Projects</span>
-            <span class="px-count-pill">{projectNames.length}</span>
-          </button>
+            <button
+              class={`px-nav-item ${tab === "tracker" ? "active" : ""}`}
+              onClick={() => setTab("tracker")}
+            >
+              <span>Tasks</span>
+              {trackerAttentionCount > 0 ? (
+                <span class="px-count-pill warn">{trackerAttentionCount}</span>
+              ) : (
+                <span class="px-nav-meta ok">✓</span>
+              )}
+            </button>
 
-          <button
-            class={`px-nav-btn ${tab === "openbot" ? "active" : ""}`}
-            onClick={() => setTab("openbot")}
-          >
-            <span>OpenBot</span>
-            <span class="px-count-pill">AUTO</span>
-          </button>
+            <button
+              class={`px-nav-item ${tab === "projects" ? "active" : ""}`}
+              onClick={() => setTab("projects")}
+            >
+              <span>Projects</span>
+              <span class="px-nav-meta">{projectNames.length}</span>
+            </button>
 
-          <button
-            class={`px-nav-btn ${tab === "reports" ? "active" : ""}`}
-            onClick={() => setTab("reports")}
-          >
-            <span>Reports</span>
-          </button>
+            <button
+              class={`px-nav-item ${tab === "reports" ? "active" : ""}`}
+              onClick={() => setTab("reports")}
+            >
+              <span>Reports</span>
+            </button>
+          </div>
 
-          <button
-            class={`px-nav-btn ${tab === "settings" ? "active" : ""}`}
-            onClick={() => setTab("settings")}
-          >
-            <span>Settings</span>
-          </button>
+          <div class="px-nav-group px-nav-secondary">
+            <span class="px-nav-group-label">AGENTS</span>
+            <button
+              class={`px-nav-item subtle ${tab === "openbot" ? "active" : ""}`}
+              onClick={() => setTab("openbot")}
+              title="OpenBot automation activity"
+            >
+              <span>OpenBot</span>
+            </button>
+          </div>
         </nav>
 
-        {/* Steaming Pixel Espresso Mug & Streak Box */}
-        <div class="px-streak-box">
-          <div class="px-mug-frame">
-            <SteamingCoffeeMug palette={resolvedPalette} />
-          </div>
-          <div class="px-streak-info">
-            <span class="px-streak-val">
-              {streak} {streak === 1 ? "DAY" : "DAYS"} STREAK
-            </span>
-            <span class="px-streak-sub">
-              {dayTargetTotal > 0
-                ? `${isWeekView ? "Week" : "Day"}: ${dayDeliveredTotal}/${dayTargetTotal} delivered`
-                : `${activeSessions.length} local sessions`}
-            </span>
-            <div class="px-seg-bar">
-              <div
-                class="px-seg-fill"
-                style={{ width: `${Math.min(100, Math.max(8, streakFillPct))}%` }}
-              />
+        {/* Bottom Status Zone (Hairline-separated, zero box soup) */}
+        <div class="px-sb-footer">
+          <div class="px-sb-streak">
+            <div class="px-sb-mug">
+              <SteamingCoffeeMug palette={resolvedPalette} />
             </div>
-          </div>
-        </div>
-
-        {/* Connected Agents Box */}
-        <div class="px-harnesses-card">
-          <div class="px-micro-heading">
-            <span>CONNECTED AGENTS</span>
-          </div>
-          <div class="px-harness-grid">
-            <div
-              class={`px-harness-chip ${
-                harnessFilter === "opencode" ? "active" : ""
-              }`}
-              title="Filter OpenCode"
-              onClick={() => {
-                setHarnessFilter(
-                  harnessFilter === "opencode" ? "all" : "opencode"
-                );
-                setTab("diary");
-              }}
-            >
-              <AgentPixelIcon agent="opencode" />
-              <span>OC · {harnessCounts.opencode}</span>
-            </div>
-            <div
-              class={`px-harness-chip ${
-                harnessFilter === "claude-code" ? "active" : ""
-              }`}
-              title="Filter Claude Code"
-              onClick={() => {
-                setHarnessFilter(
-                  harnessFilter === "claude-code" ? "all" : "claude-code"
-                );
-                setTab("diary");
-              }}
-            >
-              <AgentPixelIcon agent="claude-code" />
-              <span>CC · {harnessCounts["claude-code"]}</span>
-            </div>
-            <div
-              class={`px-harness-chip ${harnessFilter === "pi" ? "active" : ""}`}
-              title="Filter Pi Coding Agent"
-              onClick={() => {
-                setHarnessFilter(harnessFilter === "pi" ? "all" : "pi");
-                setTab("diary");
-              }}
-            >
-              <AgentPixelIcon agent="pi" />
-              <span>Pi · {harnessCounts.pi}</span>
-            </div>
-            <div
-              class={`px-harness-chip ${harnessFilter === "agy" ? "active" : ""}`}
-              title="Filter AGY (Antigravity)"
-              onClick={() => {
-                setHarnessFilter(harnessFilter === "agy" ? "all" : "agy");
-                setTab("diary");
-              }}
-            >
-              <AgentPixelIcon agent="agy" />
-              <span>AGY · {harnessCounts.agy}</span>
+            <div class="px-streak-info">
+              <span class="px-streak-val">
+                {streak} {streak === 1 ? "DAY" : "DAYS"} STREAK
+              </span>
+              <span class="px-streak-sub">
+                {dayTargetTotal > 0
+                  ? `${isWeekView ? "Week" : "Day"}: ${dayDeliveredTotal}/${dayTargetTotal} delivered`
+                  : `${activeSessions.length} local sessions`}
+              </span>
+              <div class="px-seg-bar">
+                <div
+                  class="px-seg-fill"
+                  style={{
+                    width: `${Math.min(100, Math.max(8, streakFillPct))}%`,
+                  }}
+                />
+              </div>
             </div>
           </div>
 
-          <button
-            class={`px-sync-btn ${syncToast && !syncing ? "done" : ""}`}
-            onClick={sync}
-            disabled={syncing}
-          >
-            {syncing ? (
-              <>
-                <span class="spin">↻</span>
-                <span>SYNCING...</span>
-              </>
-            ) : syncToast ? (
-              <span>{syncToast}</span>
-            ) : (
-              <>
-                <span>↻</span>
-                <span>SYNC AGENTS &amp; GIT</span>
-              </>
-            )}
-          </button>
+          <div class="px-sb-agents">
+            <div class="px-sb-agents-grid">
+              <button
+                type="button"
+                class={`px-sb-agent ${
+                  harnessFilter === "opencode" ? "active" : ""
+                }`}
+                title="Filter OpenCode"
+                onClick={() => {
+                  setHarnessFilter(
+                    harnessFilter === "opencode" ? "all" : "opencode"
+                  );
+                  setTab("diary");
+                }}
+              >
+                <AgentPixelIcon agent="opencode" />
+                <span>{harnessCounts.opencode}</span>
+              </button>
+              <button
+                type="button"
+                class={`px-sb-agent ${
+                  harnessFilter === "claude-code" ? "active" : ""
+                }`}
+                title="Filter Claude Code"
+                onClick={() => {
+                  setHarnessFilter(
+                    harnessFilter === "claude-code" ? "all" : "claude-code"
+                  );
+                  setTab("diary");
+                }}
+              >
+                <AgentPixelIcon agent="claude-code" />
+                <span>{harnessCounts["claude-code"]}</span>
+              </button>
+              <button
+                type="button"
+                class={`px-sb-agent ${harnessFilter === "pi" ? "active" : ""}`}
+                title="Filter Pi Coding Agent"
+                onClick={() => {
+                  setHarnessFilter(harnessFilter === "pi" ? "all" : "pi");
+                  setTab("diary");
+                }}
+              >
+                <AgentPixelIcon agent="pi" />
+                <span>{harnessCounts.pi}</span>
+              </button>
+              <button
+                type="button"
+                class={`px-sb-agent ${harnessFilter === "agy" ? "active" : ""}`}
+                title="Filter AGY (Antigravity)"
+                onClick={() => {
+                  setHarnessFilter(harnessFilter === "agy" ? "all" : "agy");
+                  setTab("diary");
+                }}
+              >
+                <AgentPixelIcon agent="agy" />
+                <span>{harnessCounts.agy}</span>
+              </button>
+            </div>
+
+            <div class="px-sb-util-row">
+              <button
+                type="button"
+                class={`px-sb-sync ${syncToast && !syncing ? "done" : ""}`}
+                onClick={sync}
+                disabled={syncing}
+                title="Sync all coding agents and Git repos"
+              >
+                {syncing ? (
+                  <>
+                    <span class="spin">↻</span>
+                    <span>SYNCING…</span>
+                  </>
+                ) : syncToast ? (
+                  <span>{syncToast}</span>
+                ) : (
+                  <>
+                    <span>↻</span>
+                    <span>SYNC</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                class={`px-sb-settings-btn ${tab === "settings" ? "active" : ""}`}
+                onClick={() => setTab("settings")}
+                title="Settings"
+                aria-label="Settings"
+              >
+                ⚙
+              </button>
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -676,17 +711,36 @@ export function App(): JSX.Element {
                   <span class="px-kpi-lbl">No Commit (14d)</span>
                 </div>
                 <div class="px-kpi-box">
-                  <span class="px-kpi-val">{totalCommitsCount}</span>
-                  <span class="px-kpi-lbl">Git Commits</span>
+                  <span class="px-kpi-val">{scopedCommitsCount}</span>
+                  <span class="px-kpi-lbl">
+                    {isWeekView ? "Week Commits" : "Commits"}
+                  </span>
                 </div>
                 <div class="px-kpi-box">
-                  <span class="px-kpi-val">{fmtTok(totalTokens)}</span>
-                  <span class="px-kpi-lbl">Tokens</span>
+                  <span class="px-kpi-val">{fmtTok(scopedTokens)}</span>
+                  <span class="px-kpi-lbl">
+                    {isWeekView ? "Week Tokens" : "Tokens"}
+                  </span>
                 </div>
               </div>
             </header>
 
             {/* 52-Week Pixel Contribution Heatmap (Pure Annual Pulse) */}
+            {!qLower && (
+              <MorningBriefPanel
+                sessions={activeSessions}
+                projects={allProjects}
+                repoStatuses={repoStatuses}
+                todos={allTodos}
+                onChanged={load}
+                onOpenProject={(proj) => {
+                  setNarrativeProject(proj);
+                  setTab("projects");
+                }}
+                onJumpToDay={selectSingleDay}
+              />
+            )}
+
             {!qLower && (
               <HeatmapSection
                 counts={countsByDay}
@@ -910,6 +964,10 @@ export function App(): JSX.Element {
                   onToggleCommits={() => setShowCommits(!showCommits)}
                   onChanged={load}
                   onSelectProject={setProjectFilter}
+                  onOpenProjectNarrative={(proj) => {
+                    setNarrativeProject(proj);
+                    setTab("projects");
+                  }}
                 />
               </div>
             ) : (
@@ -921,6 +979,10 @@ export function App(): JSX.Element {
                 onSelectProject={(p) => {
                   setProjectFilter(p);
                   setSearchQuery("");
+                }}
+                onOpenProjectNarrative={(proj) => {
+                  setNarrativeProject(proj);
+                  setTab("projects");
                 }}
               />
             )}
@@ -954,6 +1016,9 @@ export function App(): JSX.Element {
               load();
               refreshRepoStatuses();
             }}
+            onChanged={load}
+            initialNarrativeProject={narrativeProject}
+            onConsumeInitialNarrative={() => setNarrativeProject(null)}
             onSelectProject={(p) => {
               setProjectFilter(p);
               setTab("diary");
@@ -985,6 +1050,11 @@ export function App(): JSX.Element {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         actions={paletteActions}
+        onJumpToHistory={(projectName, day) => {
+          setProjectFilter(projectName);
+          selectSingleDay(day);
+          setTab("diary");
+        }}
       />
     </div>
   );

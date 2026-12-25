@@ -1,8 +1,10 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { JSX } from "preact";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AgentPixelIcon } from "../pixelArt";
+import { ProjectNarrativePanel } from "../components/ProjectNarrativePanel";
+import { OpenActionMenu } from "../components/OpenActionMenu";
 import type { Commit, ProjectInfo, RepoGitStatus, Session, TodoItem } from "../types";
 import {
   effectiveDeliveryStatus,
@@ -11,6 +13,7 @@ import {
   harnessMeta,
   normalizeHarness,
 } from "../lib/format";
+import { buildProjectHandoffPrompt, copyToClipboard } from "../lib/handoff";
 
 type HarnessKey = "opencode" | "claude-code" | "pi" | "agy";
 type HealthFilter = "all" | "active" | "wip" | "dormant" | "hidden";
@@ -65,7 +68,10 @@ export function ProjectsAndHarnessesView({
   hiddenProjects,
   onSetProjectHidden,
   onWorkspacesChanged,
+  onChanged,
   onSelectProject,
+  initialNarrativeProject,
+  onConsumeInitialNarrative,
 }: {
   sessions: Session[];
   projects: ProjectInfo[];
@@ -75,8 +81,20 @@ export function ProjectsAndHarnessesView({
   hiddenProjects: string[];
   onSetProjectHidden: (projectName: string, hidden: boolean) => void;
   onWorkspacesChanged: () => void;
+  onChanged: () => void;
   onSelectProject: (p: string) => void;
+  initialNarrativeProject?: string | null;
+  onConsumeInitialNarrative?: () => void;
 }): JSX.Element {
+  const [selectedNarrative, setSelectedNarrative] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialNarrativeProject) {
+      setSelectedNarrative(initialNarrativeProject);
+      onConsumeInitialNarrative?.();
+    }
+  }, [initialNarrativeProject, onConsumeInitialNarrative]);
+  const [copiedCard, setCopiedCard] = useState<string | null>(null);
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
   const [agentFilter, setAgentFilter] = useState<HarnessKey | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>("recent");
@@ -156,11 +174,23 @@ export function ProjectsAndHarnessesView({
     const list = visibleSessionsForStats.filter(
       (s) => normalizeHarness(s.agent) === hk
     );
+    const nonIgnored = list.filter(
+      (s) => effectiveDeliveryStatus(s) !== "ignored"
+    );
+    const shippedCount = nonIgnored.filter(
+      (s) =>
+        effectiveDeliveryStatus(s) === "shipped" || s.commits.length > 0
+    ).length;
+    const shipRate =
+      nonIgnored.length > 0
+        ? Math.round((shippedCount / nonIgnored.length) * 100)
+        : 0;
     const tokens = list.reduce(
       (acc, s) => acc + s.tokensInput + s.tokensOutput,
       0
     );
     const files = list.reduce((acc, s) => acc + s.filesChanged, 0);
+    const tokPerShip = shippedCount > 0 ? Math.round(tokens / shippedCount) : 0;
     const modelFreq: Record<string, number> = {};
     for (const s of list) {
       if (s.modelId) modelFreq[s.modelId] = (modelFreq[s.modelId] || 0) + 1;
@@ -171,7 +201,10 @@ export function ProjectsAndHarnessesView({
       key: hk,
       meta: harnessMeta(hk),
       count: list.length,
+      shippedCount,
+      shipRate,
       tokens,
+      tokPerShip,
       files,
       topModel,
     };
@@ -363,11 +396,6 @@ export function ProjectsAndHarnessesView({
   const activeGroup = visibleProjects.filter((p) => p.health === "active");
   const dormantGroup = visibleProjects.filter((p) => p.health === "dormant");
 
-  function openPath(e: Event, path: string, appMode: "folder" | "vscode") {
-    e.stopPropagation();
-    invoke("open_path_in_os", { path, appMode }).catch(console.error);
-  }
-
   function renderActionButtons(info: EnrichedProject) {
     if (info.isHidden) {
       return (
@@ -446,7 +474,7 @@ export function ProjectsAndHarnessesView({
           info.totalDirty > 0 ? "is-dirty" : ""
         }`}
         style={{ animationDelay: `${Math.min(index, 12) * 24}ms` }}
-        onClick={() => !info.isHidden && onSelectProject(info.name)}
+        onClick={() => !info.isHidden && setSelectedNarrative(info.name)}
       >
         <div class="px-proj-card-top">
           <div class="px-proj-card-title-wrap">
@@ -549,22 +577,51 @@ export function ProjectsAndHarnessesView({
             )}
             {info.path && confirmingHide !== info.name && !info.isHidden && (
               <span class="px-card-quick-open">
-                <button
-                  type="button"
-                  class="px-mini-btn"
-                  title="Open folder"
-                  onClick={(e) => openPath(e, info.path, "folder")}
-                >
-                  DIR
-                </button>
-                <button
-                  type="button"
-                  class="px-mini-btn"
-                  title="Open in VS Code"
-                  onClick={(e) => openPath(e, info.path, "vscode")}
-                >
-                  CODE
-                </button>
+                <OpenActionMenu
+                  path={info.path}
+                  compact
+                  align="right"
+                  extras={[
+                    {
+                      label:
+                        copiedCard === info.name
+                          ? "✓ Handoff copied"
+                          : "Copy handoff prompt",
+                      onSelect: async () => {
+                        const pCommits = standaloneCommits.filter(
+                          (c) =>
+                            (c.projectName || "").toLowerCase() ===
+                            info.name.toLowerCase()
+                        );
+                        const pTodos = todos.filter(
+                          (t) =>
+                            (t.projectName || "").toLowerCase() ===
+                            info.name.toLowerCase()
+                        );
+                        const ok = await copyToClipboard(
+                          buildProjectHandoffPrompt({
+                            projectName: info.name,
+                            projectPath: info.path,
+                            sessions: info.sessions,
+                            commits: pCommits,
+                            todos: pTodos,
+                            gitStatus: statusByName.get(info.name.toLowerCase()),
+                          })
+                        );
+                        if (ok) {
+                          setCopiedCard(info.name);
+                          setTimeout(
+                            () =>
+                              setCopiedCard((cur) =>
+                                cur === info.name ? null : cur
+                              ),
+                            1600
+                          );
+                        }
+                      },
+                    },
+                  ]}
+                />
               </span>
             )}
             {renderActionButtons(info)}
@@ -579,7 +636,7 @@ export function ProjectsAndHarnessesView({
       <div
         key={info.name}
         class={`px-repo-row ${info.health === "dormant" ? "dormant" : ""}`}
-        onClick={() => !info.isHidden && onSelectProject(info.name)}
+        onClick={() => !info.isHidden && setSelectedNarrative(info.name)}
       >
         <div class="px-repo-col-main">
           <div class="px-repo-name-line">
@@ -605,22 +662,7 @@ export function ProjectsAndHarnessesView({
             </span>
             {info.path && (
               <span class="px-repo-quick-actions">
-                <button
-                  type="button"
-                  class="px-mini-btn"
-                  title="Open folder"
-                  onClick={(e) => openPath(e, info.path, "folder")}
-                >
-                  DIR
-                </button>
-                <button
-                  type="button"
-                  class="px-mini-btn"
-                  title="Open in VS Code"
-                  onClick={(e) => openPath(e, info.path, "vscode")}
-                >
-                  CODE
-                </button>
+                <OpenActionMenu path={info.path} compact align="right" />
               </span>
             )}
           </div>
@@ -667,6 +709,29 @@ export function ProjectsAndHarnessesView({
 
         <div class="px-repo-col-act">{renderActionButtons(info)}</div>
       </div>
+    );
+  }
+
+  if (selectedNarrative) {
+    const pInfo = projects.find(
+      (p) => p.name.toLowerCase() === selectedNarrative.toLowerCase()
+    );
+    const gStatus = pInfo ? repoStatuses[pInfo.id] : undefined;
+    return (
+      <ProjectNarrativePanel
+        projectName={selectedNarrative}
+        projectInfo={pInfo}
+        gitStatus={gStatus}
+        sessions={sessions}
+        standaloneCommits={standaloneCommits}
+        todos={todos}
+        onBack={() => setSelectedNarrative(null)}
+        onChanged={onChanged}
+        onOpenInJournal={(proj) => {
+          setSelectedNarrative(null);
+          onSelectProject(proj);
+        }}
+      />
     );
   }
 
@@ -816,8 +881,20 @@ export function ProjectsAndHarnessesView({
                   </span>
                 </div>
                 <span class="px-agent-stat-num">{hs.count}</span>
+                <div class="px-roi-bar-wrap" title={`${hs.shippedCount} sessions shipped (${hs.shipRate}%)`}>
+                  <div class="px-roi-track">
+                    <div
+                      class="px-roi-fill"
+                      style={{ width: `${hs.shipRate}%` }}
+                    />
+                  </div>
+                  <span class="px-roi-label">{hs.shipRate}% SHIP</span>
+                </div>
                 <span class="px-hint">
-                  {fmtTok(hs.tokens)} tok · {hs.files} files · {hs.topModel}
+                  {fmtTok(hs.tokens)} tok
+                  {hs.tokPerShip > 0 ? ` · ${fmtTok(hs.tokPerShip)}/ship` : ""}
+                  {" · "}
+                  {hs.topModel}
                 </span>
               </button>
             );
@@ -837,7 +914,7 @@ export function ProjectsAndHarnessesView({
             class={`px-pill-btn ${healthFilter === "wip" ? "active" : ""}`}
             onClick={() => setHealthFilter("wip")}
           >
-            ⏳ WIP ({counts.wip})
+            ◐ WIP ({counts.wip})
           </button>
           <button
             class={`px-pill-btn ${healthFilter === "active" ? "active" : ""}`}

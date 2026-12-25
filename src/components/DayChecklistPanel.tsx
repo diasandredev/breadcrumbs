@@ -220,7 +220,7 @@ export function DayChecklistPanel({
           onClick={onOpenTracker}
           title="Open Done vs Pending board"
         >
-          <strong>⏳ {recentWipSessions.length} SESSION(S) WITHOUT COMMIT</strong>
+          <strong>◐ {recentWipSessions.length} SESSION(S) WITHOUT COMMIT</strong>
           Recent AI work in{" "}
           <code>{wipRepos.join(", ")}</code> has no linked{" "}
           <code>git commit</code> yet. Click to review.

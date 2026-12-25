@@ -7,6 +7,14 @@ import { AgentPixelIcon, PALETTE_OPTIONS, type PaletteId } from "../pixelArt";
 import type { AgentStatus, AiSettings, GitSettings, OpenBotStatus } from "../types";
 import { PROVIDER_DEFAULT_URLS } from "../lib/format";
 import {
+  EDITOR_OPTIONS,
+  getCustomEditorCmd,
+  getPreferredEditorId,
+  setCustomEditorCmd,
+  setPreferredEditorId,
+  type EditorId,
+} from "../lib/editor";
+import {
   checkForAppUpdate,
   installAppUpdate,
   type UpdateCheckResult,
@@ -38,6 +46,8 @@ export function SettingsView({
   const [treatAcp, setTreatAcp] = useState<boolean>(false);
   const [autostart, setAutostart] = useState<boolean>(false);
   const [autostartBusy, setAutostartBusy] = useState<boolean>(false);
+  const [editorId, setEditorId] = useState<EditorId>(() => getPreferredEditorId());
+  const [customEditor, setCustomEditor] = useState<string>(() => getCustomEditorCmd());
   const [allBranches, setAllBranches] = useState<boolean>(false);
   const [backupMsg, setBackupMsg] = useState<string>("");
   const [updateState, setUpdateState] = useState<
@@ -354,6 +364,48 @@ export function SettingsView({
             />
             <span>{autostartBusy ? "SAVING..." : autostart ? "ON" : "OFF"}</span>
           </label>
+        </div>
+
+        <div class="px-agent-row" style={{ flexWrap: "wrap", gap: "8px" }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: "13px" }}>
+              Preferred Editor
+            </div>
+            <span class="px-hint">
+              Used by quick-open buttons on Morning Brief and Projects.
+            </span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <select
+              class="px-select"
+              value={editorId}
+              onChange={(e) => {
+                const next = (e.target as HTMLSelectElement).value as EditorId;
+                setEditorId(next);
+                setPreferredEditorId(next);
+              }}
+            >
+              {EDITOR_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {editorId === "custom" && (
+              <input
+                type="text"
+                class="px-input"
+                style={{ width: "170px" }}
+                placeholder="e.g. nvim, subl, zed"
+                value={customEditor}
+                onInput={(e) => {
+                  const val = (e.target as HTMLInputElement).value;
+                  setCustomEditor(val);
+                  setCustomEditorCmd(val);
+                }}
+              />
+            )}
+          </div>
         </div>
 
         <div class="px-agent-row">

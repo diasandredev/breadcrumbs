@@ -17,6 +17,7 @@ export function DayTimelinePanel({
   onToggleCommits,
   onChanged,
   onSelectProject,
+  onOpenProjectNarrative,
 }: {
   rangeStart: string;
   rangeEnd: string;
@@ -30,6 +31,7 @@ export function DayTimelinePanel({
   onToggleCommits: () => void;
   onChanged: () => void;
   onSelectProject: (p: string) => void;
+  onOpenProjectNarrative?: (p: string) => void;
 }): JSX.Element {
   const [expandAll, setExpandAll] = useState(false);
 
@@ -97,6 +99,7 @@ export function DayTimelinePanel({
               forceExpanded={expandAll}
               onChanged={onChanged}
               onSelectProject={onSelectProject}
+              onOpenProjectNarrative={onOpenProjectNarrative}
             />
           ))}
 
@@ -139,12 +142,14 @@ export function SearchResultsPanel({
   standaloneCommits,
   onChanged,
   onSelectProject,
+  onOpenProjectNarrative,
 }: {
   query: string;
   sessions: Session[];
   standaloneCommits: Commit[];
   onChanged: () => void;
   onSelectProject: (p: string) => void;
+  onOpenProjectNarrative?: (p: string) => void;
 }): JSX.Element {
   return (
     <section class="px-panel">
@@ -171,6 +176,7 @@ export function SearchResultsPanel({
               showDateBadge
               onChanged={onChanged}
               onSelectProject={onSelectProject}
+              onOpenProjectNarrative={onOpenProjectNarrative}
             />
           ))}
 
